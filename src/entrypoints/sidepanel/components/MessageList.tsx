@@ -19,6 +19,7 @@ import { parsePanelLink, type PanelLink } from '@/lib/panel/links';
 import { locationOf, type KnowledgeSource } from '@/lib/tongdal/evidence';
 import { checkSourceDrift, pinnedLabel, type SourceDrift } from '@/lib/tongdal/provenance';
 import { RelatedKnowledge } from './RelatedKnowledge';
+import { SearchResultCard } from './SearchResultCard';
 
 interface Props {
   messages: UiMessage[];
@@ -36,9 +37,11 @@ interface Props {
   onOpenSchedule?: () => void;
   /** "내 지식" 근거 카드의 [TONGDAL에서 열기]. */
   onOpenSource?: (documentId: string) => void;
+  /** 검색 결과 다운로드에 쓸 현재 활성 탭 ID. */
+  activeTabId?: number | null;
 }
 
-export function MessageList({ messages, dark, showThinking, deleteDisabled, model, onDelete, onDownloadLink, onPanelLink, onOpenSchedule, onOpenSource }: Props) {
+export function MessageList({ messages, dark, showThinking, deleteDisabled, model, onDelete, onDownloadLink, onPanelLink, onOpenSchedule, onOpenSource, activeTabId = null }: Props) {
   // 마크다운 HTML 안의 링크에는 React 핸들러를 달 수 없어 목록에서 한 번에 가로챈다.
   const onClick = (event: React.MouseEvent) => {
     const href = (event.target as Element).closest?.('a')?.getAttribute('href');
@@ -90,7 +93,7 @@ export function MessageList({ messages, dark, showThinking, deleteDisabled, mode
     <div className="msgs" ref={scrollerRef} onScroll={onScroll} onClick={onClick}>
       {messages.map((m) => (
         <Message key={String(m.id)} msg={m} dark={dark} showThinking={showThinking} deleteDisabled={deleteDisabled}
-          model={model} verdict={verdicts.get(feedbackKey(m))} onDelete={onDelete} onOpenSchedule={onOpenSchedule} onOpenSource={onOpenSource} />
+          model={model} verdict={verdicts.get(feedbackKey(m))} onDelete={onDelete} onOpenSchedule={onOpenSchedule} onOpenSource={onOpenSource} onDownloadLink={onDownloadLink} onPanelLink={onPanelLink} activeTabId={activeTabId} />
       ))}
       <div ref={endRef} />
     </div>
@@ -119,6 +122,9 @@ function Message({
   onDelete,
   onOpenSchedule,
   onOpenSource,
+  onDownloadLink,
+  onPanelLink,
+  activeTabId,
 }: {
   msg: UiMessage;
   dark: boolean;
@@ -129,6 +135,9 @@ function Message({
   onDelete: Props['onDelete'];
   onOpenSchedule?: Props['onOpenSchedule'];
   onOpenSource?: Props['onOpenSource'];
+  onDownloadLink?: Props['onDownloadLink'];
+  onPanelLink?: Props['onPanelLink'];
+  activeTabId: number | null;
 }) {
   const t = useT();
   if (msg.role === 'user') {
@@ -170,6 +179,13 @@ function Message({
 
       {empty && msg.streaming ? (
         <Typing />
+      ) : msg.searchResult ? (
+        <SearchResultCard
+          result={msg.searchResult}
+          activeTabId={activeTabId}
+          {...(onDownloadLink ? { onDownloadLink } : {})}
+          {...(onPanelLink ? { onPanelLink } : {})}
+        />
       ) : (
         <Markdown text={msg.content} streaming={msg.streaming} dark={dark} />
       )}

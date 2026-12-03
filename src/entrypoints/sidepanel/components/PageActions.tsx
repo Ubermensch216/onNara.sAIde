@@ -18,6 +18,7 @@ interface Props {
   includeAttachments?: boolean;
   onToggleIncludeAttachments?: (checked: boolean) => void;
   onRun: (command: DocumentCommandId) => void;
+  onPrefillSearch?: () => void;
 }
 
 const AI_COMMANDS = DOCUMENT_COMMANDS.filter(c => c.usesModel);
@@ -29,6 +30,7 @@ export function PageActions({
   includeAttachments = false,
   onToggleIncludeAttachments,
   onRun,
+  onPrefillSearch,
 }: Props) {
   const t = useT();
 
@@ -80,6 +82,17 @@ export function PageActions({
               {command.label}
             </button>
           ))}
+          {onPrefillSearch && (
+            <button
+              type="button"
+              className="chipbtn"
+              disabled={disabled || extracting}
+              onClick={onPrefillSearch}
+              title={`/검색 · ${t('search.commandHint')}`}
+            >
+              {t('search.command')}
+            </button>
+          )}
         </div>
       </div>
     </div>

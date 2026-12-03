@@ -43,6 +43,13 @@ export function validPanelRequest(v: unknown): v is PanelToSW {
       (v.budgetTokens as number) >= 1 && (v.budgetTokens as number) <= 8000 &&
       (v.tabId === undefined || (Number.isInteger(v.tabId) && (v.tabId as number) >= 0));
   }
+  if (v.type === 'SEARCH_DOCUMENT_LEDGER') {
+    return validControl(v.control) &&
+      text(v.query, 2000) &&
+      record(v.criteria) &&
+      (v.tabId === undefined || (Number.isInteger(v.tabId) && (v.tabId as number) >= 0)) &&
+      (v.maxRows === undefined || (Number.isInteger(v.maxRows) && (v.maxRows as number) >= 1 && (v.maxRows as number) <= 500));
+  }
   if (!Number.isInteger(v.tabId) || (v.tabId as number) < 0 || !validControl(v.control)) return false;
   if (v.type === 'CAPTURE_INBOX_LOCATION') return true;
   if (v.type === 'CAPTURE_SCREENSHOT') return true;

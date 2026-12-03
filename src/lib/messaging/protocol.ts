@@ -4,6 +4,7 @@ import { abortable, deadlineSignal } from '@/lib/async';
 import type { StructuredDocumentList } from '@/lib/onnara/document-list';
 import type { AttachmentItem, AttachmentScan } from '@/lib/onnara/attachments';
 import type { DocumentListLocation } from '@/lib/onnara/document-navigation';
+import type { AdvancedSearchCriteria, DocumentSearchResult } from '@/lib/onnara/search-intent';
 import type { PdfSource } from '@/lib/extract/pdf-text';
 import { randomId } from '@/lib/random-id';
 
@@ -49,6 +50,8 @@ export type ErrorCode =
   | 'MEMORY_QUERY_REQUIRED'
   /** `@일정`을 할 말 없이 쳤다. 마찬가지로 입력이 덜 끝난 것이다. */
   | 'SCHEDULE_INPUT_REQUIRED'
+  /** `/검색`을 검색 조건 없이 쳤다. */
+  | 'SEARCH_QUERY_REQUIRED'
   | 'UNKNOWN';
 
 export interface AppError {
@@ -179,7 +182,9 @@ export type PanelToSW = (
   /** title이 있으면 목록에서 그 문서를 백그라운드로 열고, 없으면 현재 상세 화면의 첨부/본문을 받는다. */
   /** naming: 저장할 파일 이름을 정규화한다(B5). 없으면 브라우저가 정한 이름을 그대로 쓴다. */
   /** mode: 'attachments'(첨부만) | 'body'(본문만 PDF) | 'all'(본문+첨부). 기본값은 'attachments'. */
-  | { type: 'DOWNLOAD_ATTACHMENTS'; tabId: number; title?: string; keepWorkTab?: boolean; naming?: AttachmentNaming; mode?: DownloadTargetMode }
+  | { type: 'DOWNLOAD_ATTACHMENTS'; tabId: number; title?: string; keepWorkTab?: boolean; naming?: AttachmentNaming; mode?: DownloadTargetMode; listLocation?: DocumentListLocation }
+  /** 문서등록대장 상세검색을 백그라운드 작업 탭에서 수행하고 결과를 수집한다(`/검색`). */
+  | { type: 'SEARCH_DOCUMENT_LEDGER'; tabId?: number; query: string; criteria: AdvancedSearchCriteria; maxRows?: number }
   | { type: 'EXTRACT_PAGE'; tabId: number; budgetTokens: number; includeAttachments?: boolean }
   /**
    * withAttachments: 본문을 읽은 같은 상세 화면에서 첨부도 받는다(문서를 두 번 열지 않는다).
@@ -260,6 +265,7 @@ export interface TabSummary {
 
 export type SWToPanel =
   | { type: 'ATTACHMENTS_DOWNLOADED'; results: AttachmentDownloadResult[] }
+  | { type: 'DOCUMENT_LEDGER_SEARCHED'; result: DocumentSearchResult }
   | { type: 'ACTION_PREPARED'; token: string; label?: string }
   | { type: 'PAGE_EXTRACTED'; payload: ExtractedPage }
   | { type: 'DOCUMENT_READ'; payload: ExtractedPage; requestedTitle: string; attachments?: AttachmentDownloadResult[]; attachmentError?: AppError }
@@ -324,6 +330,12 @@ export type SWToContent = (
   | { type: 'PREPARE_MARK_READ'; titles: string[] }
   /** 목록과 도구 모음이 다른 프레임에 있을 때 읽기처리 버튼을 찾는다. */
   | { type: 'MARK_READ_BUTTON' }
+  /** 문서등록대장 상세검색 영역을 열고 조건을 입력한 뒤 검색 버튼을 누른다(`/검색`). */
+  | { type: 'EXECUTE_ADVANCED_SEARCH'; criteria: AdvancedSearchCriteria }
+  /** 이 프레임에 문서등록대장 상세검색 UI(폼 또는 '상세검색' 버튼)가 있는지 확인한다. */
+  | { type: 'PROBE_LEDGER_SCREEN' }
+  /** 온나라 메뉴에서 문서등록대장으로 이동하기 위해 해당 단계의 메뉴 항목을 누른다. */
+  | { type: 'CLICK_LEDGER_MENU'; phase: 'ledger' | 'group' | 'approval' }
 ) & { control: RequestControl };
 
 export type ContentToSW =
@@ -337,7 +349,7 @@ export type ContentToSW =
   | { type: 'RELATED_DOCUMENT_SOURCES'; sources: RelatedDocumentSources }
   | { type: 'DOCUMENT_LOCATED'; location: DocumentListLocation }
   | { type: 'INBOX_LOCATED'; location: DocumentListLocation; listName: string }
-  | { type: 'INBOX_PAGE'; list: StructuredDocumentList; next: DocumentListLocation | null }
+  | { type: 'INBOX_PAGE'; list: StructuredDocumentList; next: DocumentListLocation | null; total?: number | null }
   | { type: 'DOCUMENT_LIST_RESTORED'; restored: boolean }
   | { type: 'ATTACHMENTS_FOUND'; items: AttachmentItem[] }
   | { type: 'ATTACHMENT_CLICKED'; clicked: boolean }
@@ -346,6 +358,18 @@ export type ContentToSW =
   | { type: 'DIALOG_CHECKED'; message?: string | null }
   | { type: 'MARK_READ_PREPARED'; checked: string[]; missing: string[]; buttonMarked: boolean }
   | { type: 'READ_BUTTON_MARKED'; marked: boolean }
+  | {
+      type: 'ADVANCED_SEARCH_EXECUTED';
+      submitted: boolean;
+      applied: string[];
+      missing: string[];
+      unsupported: string[];
+      effectiveDateRange: { from?: string; to?: string; isDefault: boolean };
+      previousFingerprint: string;
+      error?: string;
+    }
+  | { type: 'LEDGER_SCREEN_PROBED'; hasAdvancedSearch: boolean; listName?: string }
+  | { type: 'LEDGER_MENU_CLICKED'; clicked: boolean; label?: string }
   | { type: 'ACTED'; result: ActionResult }
   | { type: 'FAILED'; error: AppError };
 

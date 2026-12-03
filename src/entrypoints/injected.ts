@@ -22,6 +22,7 @@ import { captureDocumentListLocation, captureListLocation, restoreDocumentListLo
 import { findBodyViewButton } from '@/lib/onnara/body-view';
 import { fetchInboxPage } from '@/lib/onnara/inbox-pages';
 import { markReadButton, selectMarkReadRows } from '@/lib/onnara/mark-read';
+import { findLedgerMenuTarget, hasAdvancedSearchUi, prepareAdvancedSearchInDom } from '@/lib/onnara/advanced-search-form';
 import { fitToBudget } from '@/lib/extract/budget';
 import { collectDocumentText } from '@/lib/extract/document-text';
 import { findPdfUrls, readPdfSources } from '@/lib/extract/pdf-source';
@@ -138,6 +139,48 @@ export default defineUnlistedScript(() => {
             : { type: 'FAILED', error: { code: 'UNKNOWN', message: prepared.message, ...(prepared.hint ? { hint: prepared.hint } : {}) } } satisfies ContentToSW);
         } else if (msg.type === 'MARK_READ_BUTTON') {
           sendResponse({ type: 'READ_BUTTON_MARKED', marked: markReadButton() } satisfies ContentToSW);
+        } else if (msg.type === 'EXECUTE_ADVANCED_SEARCH') {
+          installDialogInterceptor();
+          const beforeList = extractStructuredDocumentList();
+          const previousFingerprint = JSON.stringify(beforeList?.rows.slice(0, 10) ?? []);
+          const prepared = await prepareAdvancedSearchInDom(msg.criteria);
+          sendResponse({
+            type: 'ADVANCED_SEARCH_EXECUTED',
+            submitted: Boolean(prepared.submitButton),
+            applied: prepared.applied,
+            missing: prepared.missing,
+            unsupported: prepared.unsupported,
+            effectiveDateRange: prepared.effectiveDateRange,
+            previousFingerprint,
+            ...(prepared.error ? { error: prepared.error } : {}),
+          } satisfies ContentToSW);
+          // 응답 포트가 닫힌 뒤 검색 버튼을 눌러야 같은 프레임 리로드·폼 제출에도 응답이 보존된다.
+          if (prepared.submitButton) {
+            const btn = prepared.submitButton;
+            setTimeout(() => {
+              if (Date.now() < msg.control.deadline && !cancelled.has(msg.control.id)) btn.click();
+            }, 0);
+          }
+        } else if (msg.type === 'PROBE_LEDGER_SCREEN') {
+          const list = extractStructuredDocumentList();
+          sendResponse({
+            type: 'LEDGER_SCREEN_PROBED',
+            hasAdvancedSearch: hasAdvancedSearchUi(),
+            ...(list?.listName ? { listName: list.listName } : {}),
+          } satisfies ContentToSW);
+        } else if (msg.type === 'CLICK_LEDGER_MENU') {
+          const target = findLedgerMenuTarget(msg.phase);
+          const label = target ? (target.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 40) : undefined;
+          sendResponse({
+            type: 'LEDGER_MENU_CLICKED',
+            clicked: Boolean(target),
+            ...(label ? { label } : {}),
+          } satisfies ContentToSW);
+          if (target) {
+            setTimeout(() => {
+              if (Date.now() < msg.control.deadline && !cancelled.has(msg.control.id)) target.click();
+            }, 0);
+          }
         } else if (msg.type === 'SCAN_ATTACHMENTS') {
           sendResponse({ type: 'ATTACHMENTS_FOUND', items: listAttachments() } satisfies ContentToSW);
         } else if (msg.type === 'MARK_ATTACHMENT') {

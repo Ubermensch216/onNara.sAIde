@@ -1,4 +1,5 @@
 export type DocumentListField =
+  | 'rowNumber'
   | 'reportDate'
   | 'title'
   | 'department'
@@ -58,6 +59,8 @@ function fieldForHeader(label: string): DocumentListField | null {
   if (value.includes('수발신자') || value === '발신자' || value === '수신자') return 'sender';
   if (value.includes('보고자') || value.includes('담당자') || value.includes('기안자') || value.includes('접수자') || value.includes('작성자')) return 'reporter';
   if (value.includes('문서번호') || value.includes('등록번호') || value.includes('생산번호') || value.includes('접수번호')) return 'documentNumber';
+  // ★ 문서번호보다 뒤에 둔다. 온나라 문서등록대장의 맨 앞 일련번호 열('번호')이다.
+  if (value === '번호' || value === '순번' || value === '등록일련번호' || value === 'no') return 'rowNumber';
   if (value.includes('단위과제') || value.includes('과제카드') || value.includes('기록물철')) return 'taskCard';
   if (value === '구분' || value.includes('생산접수') || value.includes('문서구분') || value.includes('등록구분')) return 'docDirection';
   if (value === '본문') return 'body';
@@ -170,11 +173,25 @@ function listName(root: ParentNode, container: Element): { name: string; receive
   const caption = container.querySelector('caption');
   const aria = container.getAttribute('aria-label');
   const headings = [...root.querySelectorAll('h1, h2, h3, h4, [role="heading"]')];
-  const heading = headings.map(elementText).find(text =>
+  let heading = headings.map(elementText).find(text =>
     normalizedHeader(text).includes('받은문서') ||
     normalizedHeader(text).includes('문서등록대장') ||
     normalizedHeader(text).includes('기록물등록대장'),
   );
+  // 온나라 판본에 따라 화면 제목이 h1~h4가 아닌 div/span/strong/p로 그려지는 경우가 있다.
+  if (!heading) {
+    const titleCandidates = [...root.querySelectorAll('.title, .tit, .page_title, .sub_title, [class*="title" i], [class*="tit" i], strong, p, span, div')];
+    for (const el of titleCandidates) {
+      if (el.children.length > 2) continue;
+      const txt = elementText(el);
+      if (!txt || txt.length > 50) continue;
+      const norm = normalizedHeader(txt);
+      if (norm.includes('문서등록대장') || norm.includes('기록물등록대장')) {
+        heading = txt;
+        break;
+      }
+    }
+  }
   const declared = heading || (caption ? elementText(caption) : '') || aria || '';
   return { name: cleanText(declared || '받은문서', 80), received: normalizedHeader(declared).includes('받은문서') };
 }
@@ -221,6 +238,19 @@ export function extractStructuredDocumentList(root: ParentNode = document, maxRo
       // 구형 온나라 목록은 화면 제목을 줄여 그리면서 원문을 hidden input에 둔다.
       const nativeTitle = row.querySelector<HTMLInputElement>('input[name="chkDocTitle"]')?.value;
       if (cleanText(nativeTitle)) record.title = cleanText(nativeTitle);
+      // 제목 셀 안의 붙임/첨부 아이콘을 보조로 감지한다(전용 '붙임' 열이 없는 문서등록대장 판본용).
+      if (!record.attachment) {
+        const titleColumn = columns.find(column => column.key === 'title');
+        const titleCell = titleColumn ? cells[titleColumn.sourceIndex] : undefined;
+        if (titleCell) {
+          const iconMeta = [...titleCell.querySelectorAll('img, span, i, em')]
+            .map(el => `${el.getAttribute('alt') ?? ''} ${el.getAttribute('title') ?? ''} ${el.getAttribute('src') ?? ''} ${el.className ?? ''}`)
+            .join(' ');
+          if (/붙임|첨부|attach|clip|file/i.test(iconMeta)) {
+            record.attachment = 'Y';
+          }
+        }
+      }
       const extractedId = extractRowDocumentId(row, record);
       if (extractedId) {
         record.sourceDocId = extractedId.id;
@@ -274,6 +304,13 @@ export function serializeDocumentList(list: StructuredDocumentList): string {
  */
 export function isReceivedDocumentList(list: StructuredDocumentList | null | undefined): boolean {
   return list?.received === true;
+}
+
+/** 이 목록이 `문서대장 > 문서등록대장`(또는 기록물등록대장) 화면인가. */
+export function isDocumentLedgerList(list: StructuredDocumentList | null | undefined): boolean {
+  if (!list) return false;
+  const name = normalizedHeader(list.listName);
+  return name.includes('문서등록대장') || name.includes('기록물등록대장');
 }
 
 /** 열람 여부. 목록이 알려 주지 않으면 `unknown`이다 — 모르면 모른다고 한다. */

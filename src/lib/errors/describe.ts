@@ -164,6 +164,14 @@ export function presentError(e: AppError, model = ''): ErrorPresentation {
         body: t('err.scheduleInput.body'),
       };
 
+    case 'SEARCH_QUERY_REQUIRED':
+      return {
+        ...base,
+        severity: 'info',
+        title: t('err.searchQuery.title'),
+        body: t('err.searchQuery.body'),
+      };
+
     case 'UNKNOWN':
       return {
         ...base,
@@ -196,5 +204,6 @@ export const ALL_ERROR_CODES: ErrorCode[] = [
   'MEMORY_OFF',
   'MEMORY_QUERY_REQUIRED',
   'SCHEDULE_INPUT_REQUIRED',
+  'SEARCH_QUERY_REQUIRED',
   'UNKNOWN',
 ];

@@ -15,7 +15,9 @@ import { sanitizeSegment } from '@/lib/downloads/naming';
 import { originalDocTitle } from '@/lib/downloads/doc-title';
 import { clearDownloadName, registerDownloadNaming, reserveDownloadName } from '@/lib/downloads/rename';
 import { bodyMarkdown, markdownDataUrl } from '@/lib/nunchi/body-text';
-import { documentReadState, isReceivedDocumentList, normalizeForMatch, sameDocumentTitle, type StructuredDocumentList } from '@/lib/onnara/document-list';
+import { documentReadState, isDocumentLedgerList, isReceivedDocumentList, normalizeForMatch, sameDocumentTitle, type StructuredDocumentList } from '@/lib/onnara/document-list';
+import { loadDocLedgerLocation, saveDocLedgerLocation } from '@/lib/onnara/ledger-location';
+import { formatAppliedCriteriaLabels, type AdvancedSearchCriteria, type DocumentSearchResult, type SearchResultRow } from '@/lib/onnara/search-intent';
 import {
   clickMarkedReadButton, READ_BUTTON_MARK, READ_DIALOG_ATTR, READ_FAILURE_PATTERN, READ_SUCCESS_PATTERN, readMarkReadDialogs,
 } from '@/lib/onnara/mark-read';
@@ -2042,7 +2044,10 @@ export async function handlePanelMessage(msg: PanelToSW): Promise<SWToPanel> {
 
       if (msg.title) {
         return runExclusive(() => readDocumentInBackground(msg.tabId, msg.title!, 1000, control,
-          target => perform(target.tabId, target.control, target.payload), { keepWorkTab: msg.keepWorkTab }));
+          target => perform(target.tabId, target.control, target.payload), {
+            keepWorkTab: msg.keepWorkTab,
+            ...(msg.listLocation ? { listLocation: msg.listLocation } : {}),
+          }));
       }
       const tab = await chrome.tabs.get(msg.tabId);
       assertCurrent(control, tab.url ?? '', isCancelled());
@@ -2083,6 +2088,8 @@ export async function handlePanelMessage(msg: PanelToSW): Promise<SWToPanel> {
 
     case 'COLLECT_INBOX':
       return runExclusive(() => collectInbox(msg.tabId, msg.budgetTokens, control), control.deadline - Date.now());
+    case 'SEARCH_DOCUMENT_LEDGER':
+      return runExclusive(() => searchDocumentLedger(msg.tabId, msg.query, msg.criteria, msg.maxRows ?? 100, control), control.deadline - Date.now());
     case 'MARK_DOCUMENTS_READ':
       return runExclusive(() => markDocumentsRead(msg.tabId, msg.titles, control), control.deadline - Date.now());
     case 'GET_ACTIVE_TAB': {
@@ -2439,7 +2446,7 @@ export async function readDocumentInBackground(
   control: RequestControl,
   /** 상세 화면을 찾은 뒤 작업 탭이 닫히기 전에 실행할 후속 작업(예: 첨부 다운로드). */
   onDetail?: (target: DetailTarget) => Promise<SWToPanel>,
-  options: { keepWorkTab?: boolean; includeAttachments?: boolean } = {},
+  options: { keepWorkTab?: boolean; includeAttachments?: boolean; listLocation?: DocumentListLocation } = {},
 ): Promise<SWToPanel> {
   const temporary = new Set<number>();
   let keptWorkTabId: number | undefined;
@@ -2475,21 +2482,27 @@ export async function readDocumentInBackground(
   let stage: ReadStage = 'source';
   const observed: DetailObservation = { popup: false, frameChanged: false, state: 'none', chars: 0 };
   try {
-    assertCurrent(control, source.url ?? '', cancelled.has(control.id));
-    // duplicate()는 JS로 바뀐 iframe·검색·페이지 상태를 보장하지 않는다.
-    // 복제 전에 실제 목록 프레임에서 읽기 전용으로 복원 정보를 확보한다.
-    const originalList = await dispatchContent(sourceTabId, { type: 'EXTRACT', budgetTokens, purpose: 'page', targetTitle: title, control });
-    if (originalList.type === 'FAILED') return { type: 'ERROR', error: originalList.error };
-    if (originalList.type !== 'EXTRACTED' || !originalList.payload.structuredData?.rows.some(row => row.title && sameDocumentTitle(row.title, title))) {
-      return { type: 'ERROR', error: { code: 'UNKNOWN', message: '현재 목록에서 요청한 문서를 찾을 수 없습니다. 목록을 다시 확인한 뒤 요청하세요.' } };
+    let targetLocation: DocumentListLocation;
+    if (options.listLocation) {
+      targetLocation = options.listLocation;
+    } else {
+      assertCurrent(control, source.url ?? '', cancelled.has(control.id));
+      // duplicate()는 JS로 바뀐 iframe·검색·페이지 상태를 보장하지 않는다.
+      // 복제 전에 실제 목록 프레임에서 읽기 전용으로 복원 정보를 확보한다.
+      const originalList = await dispatchContent(sourceTabId, { type: 'EXTRACT', budgetTokens, purpose: 'page', targetTitle: title, control });
+      if (originalList.type === 'FAILED') return { type: 'ERROR', error: originalList.error };
+      if (originalList.type !== 'EXTRACTED' || !originalList.payload.structuredData?.rows.some(row => row.title && sameDocumentTitle(row.title, title))) {
+        return { type: 'ERROR', error: { code: 'UNKNOWN', message: '현재 목록에서 요청한 문서를 찾을 수 없습니다. 목록을 다시 확인한 뒤 요청하세요.' } };
+      }
+      const located = await sendToFrame(sourceTabId, originalList.payload.sourceFrameId ?? 0, {
+        type: 'LOCATE_DOCUMENT', title,
+        control: { ...control, expectedUrl: originalList.payload.sourceFrameUrl ?? source.url },
+      });
+      if (located.type === 'FAILED') return { type: 'ERROR', error: located.error };
+      if (located.type !== 'DOCUMENT_LOCATED') throw new Error('원본 문서 목록 위치를 확인하지 못했습니다.');
+      targetLocation = located.location;
+      assertCurrent(control, (await chrome.tabs.get(sourceTabId)).url ?? '', cancelled.has(control.id));
     }
-    const located = await sendToFrame(sourceTabId, originalList.payload.sourceFrameId ?? 0, {
-      type: 'LOCATE_DOCUMENT', title,
-      control: { ...control, expectedUrl: originalList.payload.sourceFrameUrl ?? source.url },
-    });
-    if (located.type === 'FAILED') return { type: 'ERROR', error: located.error };
-    if (located.type !== 'DOCUMENT_LOCATED') throw new Error('원본 문서 목록 위치를 확인하지 못했습니다.');
-    assertCurrent(control, (await chrome.tabs.get(sourceTabId)).url ?? '', cancelled.has(control.id));
     const before = new Set((await chrome.tabs.query({})).flatMap(tab => typeof tab.id === 'number' ? [tab.id] : []));
     stage = 'list';
     // 앞 문서에서 남겨 둔 작업 탭의 목록에 이 문서가 그대로 있으면 복제·복원 없이 이어서 쓴다.
@@ -2518,7 +2531,7 @@ export async function readDocumentInBackground(
       temporary.add(chosenTabId);
       await keepBackground(chosenTabId, source);
       try {
-        chosenList = await waitForDocumentList(chosenTabId, documentTarget(title), budgetTokens, taskControl, located.location);
+        chosenList = await waitForDocumentList(chosenTabId, documentTarget(title), budgetTokens, taskControl, targetLocation);
       } catch (listError) {
         if (cancelled.has(control.id)) throw listError;
         // 복제 탭에서 검색 조건이나 세션 상태를 복원하지 못했더라도,
@@ -3283,6 +3296,520 @@ export async function collectInbox(
   } catch (error) {
     if (error instanceof InboxPageError) return { type: 'ERROR', error: error.appError };
     return { type: 'ERROR', error: { code: 'UNKNOWN', message: error instanceof Error ? error.message : String(error) } };
+  }
+}
+
+/* ── 문서등록대장 상세검색 (`/검색`) ───────────────────── */
+
+const SEARCH_RESULT_WAIT_MS = 18_000;
+const SEARCH_IMAGE_WAIT_MS = 40_000;
+const SEARCH_SETTLE_MS = 600;
+const SEARCH_MIN_WAIT_SAME_LIST_MS = 2500;
+const SEARCH_MAX_PAGES = 5;
+
+function toSearchResultRows(
+  rows: StructuredDocumentList['rows'],
+  pageNumber: number,
+  startIndex: number,
+): SearchResultRow[] {
+  return rows.flatMap((row, idx) => {
+    const title = row.title?.trim();
+    if (!title) return [];
+    const rowNumber = row.rowNumber?.trim() || row.documentNumber?.trim() || String(startIndex + idx + 1);
+    const id = row.sourceDocId?.trim() || `${rowNumber}_${row.reportDate ?? ''}_${title.slice(0, 40)}`;
+    const hasAttachment = Boolean(row.attachment && !/^(?:0|n|no|없음|-)$/i.test(row.attachment.trim()));
+    return [{
+      id,
+      rowNumber,
+      reportDate: row.reportDate?.trim() ?? '',
+      title,
+      sender: row.sender?.trim() || row.department?.trim() || '',
+      status: row.status?.trim() ?? '',
+      ...(row.reporter?.trim() ? { reporter: row.reporter.trim() } : {}),
+      ...(hasAttachment ? { hasAttachment: true } : {}),
+      pageNumber,
+    }];
+  });
+}
+
+const SEARCH_MENU_NAV_WAIT_MS = 14_000;
+
+/** 탭의 모든 프레임 중 문서등록대장(상세검색 UI 보유 또는 문서등록대장 제목)을 찾는다. */
+async function probeLedgerInTab(
+  tabId: number,
+  control: RequestControl,
+): Promise<{ frameId: number; listName: string; hasAdvancedSearch: boolean } | null> {
+  const frames = await chrome.webNavigation?.getAllFrames({ tabId }).catch(() => null);
+  const frameIds = [...new Set([0, ...(frames ?? []).map(f => f.frameId)])];
+
+  for (const frameId of frameIds) {
+    const probed = await sendToFrame(tabId, frameId, { type: 'PROBE_LEDGER_SCREEN', control }, 3000);
+    if (probed.type === 'LEDGER_SCREEN_PROBED' && probed.hasAdvancedSearch) {
+      return {
+        frameId,
+        listName: probed.listName || '문서등록대장',
+        hasAdvancedSearch: true,
+      };
+    }
+  }
+  const current = await dispatchContent(tabId, {
+    type: 'EXTRACT',
+    budgetTokens: LOCATE_BUDGET_TOKENS,
+    purpose: 'page',
+    control,
+  });
+  if (current.type === 'EXTRACTED' && current.payload.structuredData && isDocumentLedgerList(current.payload.structuredData)) {
+    return {
+      frameId: current.payload.sourceFrameId ?? 0,
+      listName: current.payload.structuredData.listName || '문서등록대장',
+      hasAdvancedSearch: false,
+    };
+  }
+  return null;
+}
+
+/** 탭의 모든 프레임에서 지정한 단계의 온나라 메뉴 항목을 찾아 클릭한다. */
+async function clickLedgerMenuInTab(
+  tabId: number,
+  phase: 'ledger' | 'group' | 'approval',
+  control: RequestControl,
+): Promise<boolean> {
+  const frames = await chrome.webNavigation?.getAllFrames({ tabId }).catch(() => null);
+  const frameIds = [...new Set([0, ...(frames ?? []).map(f => f.frameId)])];
+  for (const frameId of frameIds) {
+    const reply = await sendToFrame(tabId, frameId, { type: 'CLICK_LEDGER_MENU', phase, control }, 3000);
+    if (reply.type === 'LEDGER_MENU_CLICKED' && reply.clicked) return true;
+  }
+  return false;
+}
+
+/**
+ * 문서등록대장이 열려 있지 않은 온나라 작업 탭에서
+ * `결재(전자문서)` → `문서대장` → `문서등록대장` 메뉴를 자동으로 눌러 이동하고 화면 로드를 기다린다.
+ */
+async function navigateWorkTabToDocLedger(
+  workTabId: number,
+  control: RequestControl,
+): Promise<{ frameId: number; listName: string } | null> {
+  const started = Date.now();
+  const deadline = Math.min(control.deadline - 3000, started + SEARCH_MENU_NAV_WAIT_MS);
+
+  // 복제 직후 탭의 초기 로딩을 짧게 기다린다.
+  const initWaitUntil = Math.min(deadline, started + 4000);
+  while (Date.now() < initWaitUntil) {
+    assertCurrent(control, '', cancelled.has(control.id));
+    const tab = await chrome.tabs.get(workTabId).catch(() => null);
+    if (tab?.status === 'complete') break;
+    await delay(250);
+  }
+
+  // 이미 문서등록대장이 열려 있으면 메뉴 이동이 필요 없다.
+  const already = await probeLedgerInTab(workTabId, control);
+  if (already) return { frameId: already.frameId, listName: already.listName };
+
+  // 1단계: 바로 보이는 '문서등록대장' 클릭 시도
+  let navigated = await clickLedgerMenuInTab(workTabId, 'ledger', control);
+
+  // 2단계: 접혀 있는 '문서대장'을 먼저 펼친 뒤 '문서등록대장' 클릭
+  if (!navigated) {
+    const openedGroup = await clickLedgerMenuInTab(workTabId, 'group', control);
+    if (openedGroup) {
+      await delay(500);
+      navigated = await clickLedgerMenuInTab(workTabId, 'ledger', control);
+    }
+  }
+
+  // 3단계: 나의업무/메모보고 등 다른 최상위 탭이라면 '결재/전자문서'로 먼저 이동한 뒤 재시도
+  if (!navigated) {
+    const openedApproval = await clickLedgerMenuInTab(workTabId, 'approval', control);
+    if (openedApproval) {
+      await delay(1200);
+      navigated = await clickLedgerMenuInTab(workTabId, 'ledger', control);
+      if (!navigated) {
+        const openedGroup = await clickLedgerMenuInTab(workTabId, 'group', control);
+        if (openedGroup) {
+          await delay(500);
+          navigated = await clickLedgerMenuInTab(workTabId, 'ledger', control);
+        }
+      }
+    }
+  }
+
+  if (!navigated) return null;
+
+  // 메뉴 클릭 후 문서등록대장 프레임(상세검색 UI 또는 문서등록대장 표)이 뜰 때까지 대기
+  while (Date.now() < deadline) {
+    assertCurrent(control, '', cancelled.has(control.id));
+    await delay(350);
+    const found = await probeLedgerInTab(workTabId, control);
+    if (found) {
+      // 다음 `/검색`부터는 메뉴 클릭 없이 바로 복원할 수 있도록 위치를 기억한다.
+      const located = await sendToFrame(workTabId, found.frameId, { type: 'LOCATE_INBOX', control }, 3000);
+      if (located.type === 'INBOX_LOCATED') {
+        await saveDocLedgerLocation(located.location, found.listName);
+      }
+      return { frameId: found.frameId, listName: found.listName };
+    }
+  }
+  return null;
+}
+
+/** 열려 있는 온나라 탭 후보를 찾는다(현재 탭 우선 → 저장된 공유/공람 출처 → 제목/URL 패턴). */
+async function findCandidateOnnaraTab(hintTabId: number | undefined): Promise<chrome.tabs.Tab | null> {
+  if (hintTabId !== undefined) {
+    const hinted = await chrome.tabs.get(hintTabId).catch(() => null);
+    if (hinted && typeof hinted.id === 'number' && !workTabs.has(hinted.id) && !isRestrictedUrl(hinted.url)) {
+      return hinted;
+    }
+  }
+  const inbox = await loadInboxLocation();
+  if (inbox) {
+    const byInbox = await findOnnaraTab(hintTabId, inbox.origin);
+    if (byInbox) return byInbox;
+  }
+  const tabs = await chrome.tabs.query({}).catch(() => [] as chrome.tabs.Tab[]);
+  const onnara = tabs.find(tab =>
+    typeof tab.id === 'number' &&
+    !workTabs.has(tab.id) &&
+    !isRestrictedUrl(tab.url) &&
+    (/온나라|onnara|bms|dct/i.test(`${tab.title ?? ''} ${tab.url ?? ''}`)),
+  );
+  return onnara ?? null;
+}
+
+/**
+ * 온나라 `문서대장 > 문서등록대장`에서 상세검색을 백그라운드 작업 탭으로 수행한다.
+ *
+ * ★ 원본 탭은 건드리지 않는다. 복제 탭에서 상세검색을 열고 조건을 입력·조회한 뒤
+ *   검색 결과 목록과 페이지별 복원 위치(`pageLocations`)를 수집해 돌려준다.
+ * ★ 문서등록대장 화면을 열어 두지 않은 상태에서도 열려 있는 온나라 탭을 복제해
+ *   좌측 메뉴(`문서대장 > 문서등록대장`)로 자동 이동한 뒤 검색한다.
+ */
+export async function searchDocumentLedger(
+  hintTabId: number | undefined,
+  query: string,
+  criteria: AdvancedSearchCriteria,
+  maxRows: number,
+  control: RequestControl,
+): Promise<SWToPanel> {
+  const taskControl: RequestControl = { ...control, expectedUrl: undefined };
+  let sourceTabId: number | undefined;
+  let sourceTab: chrome.tabs.Tab | null = null;
+  let ledgerLocation: DocumentListLocation | null = null;
+  let listName = '문서등록대장';
+
+  // 1. 현재 탭이 이미 문서등록대장(상세검색 UI 포함)이면 위치를 확보·기억한다.
+  if (hintTabId !== undefined) {
+    const hinted = await chrome.tabs.get(hintTabId).catch(() => null);
+    if (hinted && typeof hinted.id === 'number' && !isRestrictedUrl(hinted.url)) {
+      const current = await dispatchContent(hinted.id, {
+        type: 'EXTRACT',
+        budgetTokens: LOCATE_BUDGET_TOKENS,
+        purpose: 'page',
+        control: taskControl,
+      });
+      if (current.type === 'FAILED' && current.error.code === 'HOST_PERMISSION_REQUIRED') {
+        return { type: 'ERROR', error: current.error };
+      }
+      const probed = await probeLedgerInTab(hinted.id, taskControl);
+      if (probed) {
+        const located = await sendToFrame(hinted.id, probed.frameId, {
+          type: 'LOCATE_INBOX',
+          control: taskControl,
+        });
+        if (located.type === 'INBOX_LOCATED') {
+          sourceTabId = hinted.id;
+          sourceTab = hinted;
+          ledgerLocation = located.location;
+          listName = probed.listName || located.listName || '문서등록대장';
+          await saveDocLedgerLocation(located.location, listName);
+        }
+      }
+    }
+  }
+
+  // 2. 저장된 문서등록대장 위치가 있으면 재사용한다.
+  if (!ledgerLocation || sourceTabId === undefined || !sourceTab) {
+    const saved = await loadDocLedgerLocation();
+    if (saved) {
+      const foundTab = await findOnnaraTab(hintTabId, saved.origin);
+      if (foundTab && typeof foundTab.id === 'number') {
+        sourceTabId = foundTab.id;
+        sourceTab = foundTab;
+        ledgerLocation = saved.location;
+        listName = saved.listName || '문서등록대장';
+      }
+    }
+  }
+
+  // 3. 저장된 위치가 없어도 온나라 탭이 열려 있으면 복제 탭에서 메뉴로 자동 이동한다.
+  if (sourceTabId === undefined || !sourceTab) {
+    const candidate = await findCandidateOnnaraTab(hintTabId);
+    if (candidate && typeof candidate.id === 'number') {
+      sourceTabId = candidate.id;
+      sourceTab = candidate;
+    }
+  }
+
+  if (sourceTabId === undefined || !sourceTab) {
+    return {
+      type: 'ERROR',
+      error: {
+        code: 'UNKNOWN',
+        message: '열려 있는 온나라 탭을 찾지 못했습니다.',
+        hint: '온나라 시스템에 로그인된 탭을 연 상태에서 /검색을 실행해 주세요.',
+      },
+    };
+  }
+
+  let workTabId: number | undefined;
+  try {
+    const duplicate = await duplicateWorkTab(sourceTabId);
+    if (!duplicate || typeof duplicate.id !== 'number') {
+      return { type: 'ERROR', error: { code: 'UNKNOWN', message: '검색용 백그라운드 작업 탭을 만들지 못했습니다.' } };
+    }
+    workTabId = duplicate.id;
+    await keepBackground(workTabId, sourceTab);
+
+    // 작업 탭에서 문서등록대장 준비: 저장 위치 복원 우선 → 실패하거나 위치가 없으면 메뉴 자동 이동
+    let ledgerFrameId = 0;
+    let ready = false;
+    if (ledgerLocation) {
+      try {
+        const restoredPage = await waitForDocumentList(
+          workTabId,
+          inboxTarget(listName),
+          LOCATE_BUDGET_TOKENS,
+          taskControl,
+          ledgerLocation,
+        );
+        ledgerFrameId = restoredPage.sourceFrameId ?? 0;
+        if (restoredPage.structuredData?.listName) listName = restoredPage.structuredData.listName;
+        ready = true;
+      } catch (restoreError) {
+        if (cancelled.has(control.id)) throw restoreError;
+        // 저장 위치 복원에 실패하면 아래 자동 메뉴 이동으로 폴백한다.
+      }
+    }
+
+    if (!ready) {
+      const moved = await navigateWorkTabToDocLedger(workTabId, taskControl);
+      if (!moved) {
+        return {
+          type: 'ERROR',
+          error: {
+            code: 'UNKNOWN',
+            message: '문서등록대장 화면으로 자동 이동하지 못했습니다.',
+            hint: '온나라에 로그인된 화면에서 "문서대장 > 문서등록대장" 메뉴가 보이는지 확인하거나, 문서등록대장을 한 번 연 뒤 다시 /검색을 실행해 주세요.',
+          },
+        };
+      }
+      ledgerFrameId = moved.frameId;
+      listName = moved.listName || listName;
+    }
+
+    // 3. 상세검색 실행 (목록 프레임 우선, 폼이 부모 프레임에 있는 경우 상위 프레임 폴백)
+    await injectDialogInterceptor(workTabId, ledgerFrameId, false);
+    const frameCandidates: number[] = [ledgerFrameId];
+    const allFrames = await chrome.webNavigation?.getAllFrames({ tabId: workTabId }).catch(() => null);
+    const byId = new Map(allFrames?.map(f => [f.frameId, f]) ?? []);
+    let parentId = byId.get(ledgerFrameId)?.parentFrameId ?? -1;
+    while (parentId >= 0) {
+      if (!frameCandidates.includes(parentId)) frameCandidates.push(parentId);
+      parentId = byId.get(parentId)?.parentFrameId ?? -1;
+    }
+
+    let execReply: (ContentToSW & { type: 'ADVANCED_SEARCH_EXECUTED' }) | null = null;
+    let execFrameId = ledgerFrameId;
+    for (const fId of frameCandidates) {
+      const reply = await sendToFrame(workTabId, fId, {
+        type: 'EXECUTE_ADVANCED_SEARCH',
+        criteria,
+        control: taskControl,
+      });
+      if (reply.type === 'ADVANCED_SEARCH_EXECUTED') {
+        execReply = reply;
+        execFrameId = fId;
+        if (reply.submitted) break;
+      }
+    }
+
+    if (!execReply || !execReply.submitted) {
+      return {
+        type: 'ERROR',
+        error: {
+          code: 'UNKNOWN',
+          message: execReply?.error || '문서등록대장 상세검색을 실행하지 못했습니다.',
+          hint: '온나라 문서등록대장 화면에 "상세검색" 버튼이 표시되어 있는지 확인해 주세요.',
+        },
+      };
+    }
+
+    // 4. 검색 결과 갱신 대기 + 온나라 경고/타임아웃 alert 감지
+    const waitLimit = criteria.imageSearch ? SEARCH_IMAGE_WAIT_MS : SEARCH_RESULT_WAIT_MS;
+    const waitStarted = Date.now();
+    const waitDeadline = Math.min(taskControl.deadline - 1500, waitStarted + waitLimit);
+    let latestList: StructuredDocumentList | null = null;
+    let changedFingerprint = false;
+    let lastFingerprint = '';
+    let stableSince = 0;
+
+    while (Date.now() < waitDeadline) {
+      assertCurrent(taskControl, '', cancelled.has(control.id));
+      await delay(350);
+
+      const dialog = await checkDialogMessage(workTabId, execFrameId, taskControl);
+      if (dialog) {
+        return {
+          type: 'ERROR',
+          error: {
+            code: 'UNKNOWN',
+            message: `온나라 검색 오류: ${dialog.trim()}`,
+            hint: criteria.imageSearch ? '이미지검색은 시간이 오래 걸려 타임아웃될 수 있습니다. 기간을 좁혀 다시 시도해 주세요.' : undefined,
+          },
+        };
+      }
+
+      const extracted = await sendToFrame(workTabId, ledgerFrameId, {
+        type: 'EXTRACT',
+        budgetTokens: LOCATE_BUDGET_TOKENS,
+        purpose: 'page',
+        control: taskControl,
+      });
+      if (extracted.type !== 'EXTRACTED' || !extracted.payload.structuredData) {
+        stableSince = 0;
+        continue;
+      }
+
+      const list = extracted.payload.structuredData;
+      const fp = JSON.stringify(list.rows.slice(0, 10));
+      if (fp !== execReply.previousFingerprint) changedFingerprint = true;
+
+      const now = Date.now();
+      if (fp !== lastFingerprint) {
+        lastFingerprint = fp;
+        stableSince = now;
+      }
+      latestList = list;
+
+      const elapsed = now - waitStarted;
+      const settledFor = now - stableSince;
+      if (changedFingerprint && settledFor >= SEARCH_SETTLE_MS) break;
+      if (!changedFingerprint && elapsed >= SEARCH_MIN_WAIT_SAME_LIST_MS && settledFor >= SEARCH_SETTLE_MS) break;
+    }
+
+    if (!latestList) {
+      return {
+        type: 'ERROR',
+        error: {
+          code: 'TIMEOUT',
+          message: '검색 결과 목록을 제한 시간 안에 읽지 못했습니다.',
+          hint: '온나라 응답이 느리거나 세션이 만료되었을 수 있습니다. 온나라 화면을 새로 고친 뒤 다시 시도해 주세요.',
+        },
+      };
+    }
+
+    // 5. 검색 결과 1페이지 위치 캡처 + 다중 페이지 수집
+    const locatedResult = await sendToFrame(workTabId, ledgerFrameId, {
+      type: 'LOCATE_INBOX',
+      control: taskControl,
+    });
+    const pageLocations: Record<number, DocumentListLocation> = {};
+    const rows: SearchResultRow[] = [];
+    let totalCount: number | null = null;
+    let hasMore = false;
+
+    const firstRows = toSearchResultRows(latestList.rows, 1, 0);
+    rows.push(...firstRows.slice(0, maxRows));
+    if (firstRows.length > maxRows) hasMore = true;
+
+    if (locatedResult.type === 'INBOX_LOCATED') {
+      pageLocations[1] = locatedResult.location;
+
+      // 2페이지 이상이 있으면 검색 결과가 적용된 위치 기반으로 추가 페이지를 수집한다.
+      if (rows.length < maxRows && latestList.rows.length > 0) {
+        try {
+          const firstProbe = await sendToFrame(workTabId, 0, {
+            type: 'FETCH_INBOX_PAGE',
+            location: locatedResult.location,
+            control: taskControl,
+          });
+          let nextLocation: DocumentListLocation | null = null;
+          if (firstProbe.type === 'INBOX_PAGE') {
+            if (typeof firstProbe.total === 'number') totalCount = firstProbe.total;
+            nextLocation = firstProbe.next;
+          }
+          let pageNum = 2;
+          const seenPages = new Set<string>([JSON.stringify(latestList.rows)]);
+          while (nextLocation && pageNum <= SEARCH_MAX_PAGES && rows.length < maxRows && Date.now() < taskControl.deadline - 1500) {
+            assertCurrent(taskControl, '', cancelled.has(control.id));
+            const nextPage = await sendToFrame(workTabId, 0, {
+              type: 'FETCH_INBOX_PAGE',
+              location: nextLocation,
+              control: taskControl,
+            });
+            if (nextPage.type !== 'INBOX_PAGE') break;
+            if (typeof nextPage.total === 'number') totalCount = nextPage.total;
+            const pageFp = JSON.stringify(nextPage.list.rows);
+            if (!nextPage.list.rows.length || seenPages.has(pageFp)) break;
+            seenPages.add(pageFp);
+            pageLocations[pageNum] = nextLocation;
+            const converted = toSearchResultRows(nextPage.list.rows, pageNum, rows.length);
+            for (const row of converted) {
+              if (rows.length >= maxRows) {
+                hasMore = true;
+                break;
+              }
+              rows.push(row);
+            }
+            nextLocation = nextPage.next;
+            pageNum++;
+          }
+          if (nextLocation && rows.length >= maxRows) hasMore = true;
+          if (nextLocation && pageNum > SEARCH_MAX_PAGES) hasMore = true;
+        } catch {
+          // 1페이지 결과는 이미 확보되었으므로 추가 페이지 수집 실패는 무시하고 1페이지만 반환한다.
+        }
+      }
+    }
+
+    const warnings: string[] = [
+      ...execReply.unsupported,
+      ...(execReply.missing.length ? [`일부 항목은 현재 온나라 화면에서 찾지 못해 제외되었습니다: ${execReply.missing.join(', ')}`] : []),
+    ];
+
+    const result: DocumentSearchResult = {
+      query,
+      criteria,
+      appliedLabels: formatAppliedCriteriaLabels(criteria, execReply.effectiveDateRange),
+      ...(warnings.length ? { warnings } : {}),
+      listName: latestList.listName || listName,
+      totalCount: Math.max(totalCount ?? rows.length, rows.length),
+      truncated: hasMore || (totalCount !== null && totalCount > rows.length),
+      rows,
+      pageLocations,
+      originUrl: sourceTab.url ?? ledgerLocation?.url ?? pageLocations[1]?.url ?? '',
+      searchedAt: Date.now(),
+    };
+
+    return { type: 'DOCUMENT_LEDGER_SEARCHED', result };
+  } catch (error) {
+    if (cancelled.has(control.id)) {
+      return { type: 'ERROR', error: { code: 'ABORTED', message: '검색을 중단했습니다.' } };
+    }
+    if (error instanceof ReadFailure) return { type: 'ERROR', error: error.appError };
+    return {
+      type: 'ERROR',
+      error: {
+        code: 'UNKNOWN',
+        message: error instanceof Error ? error.message : String(error),
+      },
+    };
+  } finally {
+    if (workTabId !== undefined) {
+      await chrome.tabs.remove(workTabId).catch(() => undefined);
+      forgetWorkTab(workTabId);
+    }
   }
 }
 

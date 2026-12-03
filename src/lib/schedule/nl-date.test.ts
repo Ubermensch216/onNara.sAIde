@@ -70,6 +70,15 @@ describe('extractDateRange — 주·달·해', () => {
     expect(extractDateRange('다음 달 일정', 연말)).toEqual({ from: '2027-01-01', to: '2027-01-31' });
     expect(extractDateRange('내일 일정', 연말)).toEqual({ from: '2027-01-01', to: '2027-01-01' });
   });
+
+  it('최근 N일/N주/N개월, 올해/작년, 명시 날짜 구간을 읽는다', () => {
+    expect(range('최근 7일 문서')).toEqual({ from: '2026-09-13', to: '2026-09-19' });
+    expect(range('최근 2주 문서')).toEqual({ from: '2026-09-05', to: '2026-09-19' });
+    expect(range('최근 3개월 문서')).toEqual({ from: '2026-06-19', to: '2026-09-19' });
+    expect(range('올해 문서')).toEqual({ from: '2026-01-01', to: '2026-12-31' });
+    expect(range('작년 문서')).toEqual({ from: '2025-01-01', to: '2025-12-31' });
+    expect(range('2026.08.01 ~ 2026.09.15 문서')).toEqual({ from: '2026-08-01', to: '2026-09-15' });
+  });
 });
 
 describe('extractDateRange — 못 찾았을 때', () => {

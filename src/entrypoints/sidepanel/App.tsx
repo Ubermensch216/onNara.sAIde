@@ -61,6 +61,7 @@ import { ScheduleIntentCard } from './components/ScheduleIntentCard';
 import { Onboarding } from './components/Onboarding';
 import { getOnboardingLaunch, type OnboardingLaunch } from '@/lib/storage/onboarding';
 import { SCHEDULE_ALIASES, SCHEDULE_PRESET_ID, SCHEDULE_SLASH } from '@/lib/schedule/intent';
+import { SEARCH_ALIASES, SEARCH_PRESET_ID, SEARCH_SLASH } from '@/lib/onnara/search-intent';
 import type { PanelLink } from '@/lib/panel/links';
 import { focusJob, useAutomation } from '@/lib/automation/jobs';
 import { focusSchedule, focusScheduleTask, refreshTasks, useSchedule } from '@/lib/schedule/store';
@@ -533,6 +534,16 @@ export default function App() {
   const commands = useMemo(
     () => [
       ...builtinCommands(),
+      {
+        // 문서등록대장 상세검색 결과를 AI 창에 표로 보여 주는 명령이다.
+        prefix: '/' as const,
+        slash: SEARCH_SLASH,
+        label: t('search.command'),
+        hint: t('search.commandHint'),
+        presetId: SEARCH_PRESET_ID,
+        needs: 'none' as const,
+        aliases: SEARCH_ALIASES,
+      },
       // ★ 기억이 꺼져 있어도 목록에서 빼지 않는다. 빼 두면 `/기억`이 명령으로
       //   잡히지 않고 그대로 모델에게 문장으로 전송된다 — 명령이 사라진 것처럼
       //   보이고 토큰까지 쓴다. resolveTyped가 옛 접두 문자를 잡아 주는 것과 같은
@@ -624,6 +635,21 @@ export default function App() {
     if (cmd.presetId === BRIEFING_PRESET_ID) {
       setView('inbox');
       await collectAndBrief(tab, settings, 'manual');
+      return;
+    }
+
+    if (cmd.presetId === SEARCH_PRESET_ID) {
+      // 검색 조건이 없으면 입력창에 `/검색 `을 남겨 바로 이어서 입력할 수 있게 한다.
+      if (!rest.trim()) {
+        setDraft(`${SEARCH_SLASH} `);
+        setFocusComposerAt(Date.now());
+        chat.setError({ code: 'SEARCH_QUERY_REQUIRED', message: '' });
+        return;
+      }
+      if (tab && !isRestrictedUrl(tab.url)) {
+        if (!(await ensureAccess(tab.url))) return;
+      }
+      await chat.runSearch(rest, settings);
       return;
     }
 
@@ -834,6 +860,10 @@ export default function App() {
               setPendingAnalysis(prev => prev ? { ...prev, includeAttachments: checked } : null);
             }}
             onRun={runDocumentCommand}
+            onPrefillSearch={() => {
+              setDraft(`${SEARCH_SLASH} `);
+              setFocusComposerAt(Date.now());
+            }}
           />
         ) : (
           <MessageList
@@ -847,6 +877,7 @@ export default function App() {
             onPanelLink={followPanelLink}
             onDownloadLink={(action, downloadId) => openDownload(action, downloadId, chat.setError)}
             onOpenSource={documentId => openInTongdal(tongdal.connection, documentId).catch(e => chat.setError(e instanceof Error ? e.message : String(e)))}
+            activeTabId={tab?.tabId ?? null}
           />
         )}
       </main>
@@ -1137,6 +1168,7 @@ function EmptyState({
   includeAttachments,
   onToggleIncludeAttachments,
   onRun,
+  onPrefillSearch,
 }: {
   health: HealthReport;
   canReadPage: boolean;
@@ -1146,6 +1178,7 @@ function EmptyState({
   includeAttachments: boolean;
   onToggleIncludeAttachments: (checked: boolean) => void;
   onRun: (command: DocumentCommandId) => void;
+  onPrefillSearch?: () => void;
 }) {
   const t = useT();
   return (
@@ -1176,6 +1209,7 @@ function EmptyState({
           includeAttachments={includeAttachments}
           onToggleIncludeAttachments={onToggleIncludeAttachments}
           onRun={onRun}
+          {...(onPrefillSearch ? { onPrefillSearch } : {})}
         />
       ) : (
         tab && (

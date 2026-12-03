@@ -64,6 +64,33 @@ export function extractDateRange(prompt: string, base: Date | string = new Date(
   const year = today.getFullYear();
   const month = today.getMonth() + 1;
 
+  /* ── 명시적 날짜 구간 (2026.11.01 ~ 2026.12.03 등) ── */
+  const isoSpan = /(\d{4})[.\-/]\s*(\d{1,2})[.\-/]\s*(\d{1,2})\s*(?:부터|에서|~|-)\s*(\d{4})[.\-/]\s*(\d{1,2})[.\-/]\s*(\d{1,2})/.exec(text);
+  if (isoSpan) {
+    const start = validDay(Number(isoSpan[1]), Number(isoSpan[2]), Number(isoSpan[3]));
+    const end = validDay(Number(isoSpan[4]), Number(isoSpan[5]), Number(isoSpan[6]));
+    if (start && end) return start <= end ? { from: start, to: end } : { from: end, to: start };
+  }
+
+  /* ── 최근 N일 / N주 / N개월 / N년 ── */
+  const recent = /(?:최근|지난)\s*(\d+)\s*(일|주일?|개월|달|년)/.exec(text);
+  if (recent) {
+    const amount = Number(recent[1]);
+    const unit = recent[2]!;
+    if (amount >= 1 && amount <= 365) {
+      if (unit === '일') return { from: addDays(todayISO, -(amount - 1)), to: todayISO };
+      if (unit.startsWith('주')) return { from: addDays(todayISO, -(amount * 7)), to: todayISO };
+      if (unit === '개월' || unit === '달') {
+        const start = new Date(year, month - 1 - amount, today.getDate());
+        return { from: toISO(start), to: todayISO };
+      }
+      if (unit === '년') {
+        const start = new Date(year - amount, month - 1, today.getDate());
+        return { from: toISO(start), to: todayISO };
+      }
+    }
+  }
+
   /* ── 하루 ── */
   if (/(그저께|그제)/.test(text)) return day(addDays(todayISO, -2));
   if (/(어제|전일)/.test(text)) return day(addDays(todayISO, -1));
@@ -86,6 +113,10 @@ export function extractDateRange(prompt: string, base: Date | string = new Date(
     const prev = new Date(year, month - 2, 1);
     return monthRange(prev.getFullYear(), prev.getMonth() + 1);
   }
+
+  /* ── 해 ── */
+  if (/(올해|금년|이번\s*해)/.test(text)) return { from: `${year}-01-01`, to: `${year}-12-31` };
+  if (/(작년|지난해|전년)/.test(text)) return { from: `${year - 1}-01-01`, to: `${year - 1}-12-31` };
 
   /* ── 적어 준 날짜 ── */
 

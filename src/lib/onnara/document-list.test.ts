@@ -8,6 +8,7 @@ import {
   openDocumentTarget,
   serializeDocumentList,
   isReceivedDocumentList,
+  isDocumentLedgerList,
   documentReadState,
 } from './document-list';
 import { commandTargets } from './commands';
@@ -296,4 +297,33 @@ it('문서등록대장 머리글(문서번호·단위과제·구분·기안자)�
       idBasis: 'management-number-and-date',
     },
   ]);
+});
+
+it('문서등록대장의 번호(rowNumber) 열과 제목 셀의 첨부 아이콘을 추출하고 대장 화면으로 판별한다', () => {
+  document.body.innerHTML = `
+    <h3>문서등록대장(감사담당관)</h3>
+    <table>
+      <tr><th></th><th>번호</th><th>보고일자</th><th>제목</th><th>수(발)신자</th><th>보고자</th><th>상태</th></tr>
+      <tr>
+        <td><input type="checkbox" value="DOC14347"></td>
+        <td>14347</td>
+        <td>2026.12.03</td>
+        <td><img src="ico_attach.gif" alt="붙임"><a>기후에너지환경부장관 표창 후보자 추천</a></td>
+        <td>부산광역시 환경정책과</td>
+        <td>신승주</td>
+        <td>접수</td>
+      </tr>
+    </table>`;
+  const list = extractStructuredDocumentList()!;
+  expect(isDocumentLedgerList(list)).toBe(true);
+  expect(list.rows[0]).toMatchObject({
+    rowNumber: '14347',
+    reportDate: '2026.12.03',
+    title: '기후에너지환경부장관 표창 후보자 추천',
+    sender: '부산광역시 환경정책과',
+    reporter: '신승주',
+    status: '접수',
+    attachment: 'Y',
+    sourceDocId: 'DOC14347',
+  });
 });

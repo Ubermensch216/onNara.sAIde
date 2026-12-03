@@ -1,4 +1,6 @@
 import { sendToSW, type AppError, type AttachmentDownloadResult, type AttachmentNaming, type DownloadTargetMode, type ExtractedPage } from '@/lib/messaging/protocol';
+import type { DocumentListLocation } from './document-navigation';
+import type { DocumentSearchResult, SearchResultRow } from './search-intent';
 import { loadSettings } from '@/lib/storage/settings';
 import { downloadLink, escapeMarkdownText } from '@/lib/downloads/links';
 import { panelLink } from '@/lib/panel/links';
@@ -61,8 +63,10 @@ export async function queueAttachmentDownloads(options: {
   onFinished?: (job: AutomationJob, index: number) => Promise<void> | void;
   /** 눈치코치 꾸러미 폴더(다운로드 폴더 기준). 주면 파일명 설정과 무관하게 그 아래 문서별 폴더에 모은다. */
   packageRoot?: string;
+  /** 문서별 목록 복원 위치(검색 결과 다운로드용). 원본 화면이 바뀌었어도 해당 페이지를 복원해 연다. */
+  listLocations?: Array<DocumentListLocation | undefined>;
 }): Promise<AutomationJob[]> {
-  const { tabId, page, titles, origin, mode = 'attachments', signal, onFinished, packageRoot } = options;
+  const { tabId, page, titles, origin, mode = 'attachments', signal, onFinished, packageRoot, listLocations } = options;
   const keepWorkTab = titles.filter(Boolean).length > 1;
   const naming = await namingPlans(page, titles, packageRoot);
   const jobKind = mode === 'body' ? 'download-body' : mode === 'all' ? 'download-all' : 'download-attachments';
@@ -72,9 +76,11 @@ export async function queueAttachmentDownloads(options: {
     kind: jobKind, label: originalDocTitle(title ?? page.title), origin,
     run: async jobSignal => {
       if (stalled) return { error: { code: 'UNKNOWN', message: '앞 문서의 다운로드가 아직 끝나지 않아 실행하지 않았습니다. 다운로드가 끝난 뒤 다시 요청하세요.' } };
+      const listLocation = listLocations?.[index];
       const response = await sendToSW({
         type: 'DOWNLOAD_ATTACHMENTS', tabId, mode, ...(title ? { title, keepWorkTab } : {}),
         ...(naming[index] ? { naming: naming[index]! } : {}),
+        ...(listLocation ? { listLocation } : {}),
         control: { id: '', deadline: 0, expectedUrl: page.url },
       }, jobSignal, DOCUMENT_DOWNLOAD_TIMEOUT_MS);
       if (response.type === 'ERROR') return { error: response.error };
@@ -100,6 +106,53 @@ export async function queueAttachmentDownloads(options: {
     signal?.removeEventListener('abort', cancel);
     if (keepWorkTab) await workTabLock(() => releaseWorkTab(tabId));
   }
+}
+
+export async function queueSearchResultDownloads(options: {
+  tabId: number;
+  result: DocumentSearchResult;
+  rows: SearchResultRow[];
+  mode?: DownloadTargetMode;
+  signal?: AbortSignal;
+  onFinished?: (job: AutomationJob, row: SearchResultRow, index: number) => Promise<void> | void;
+}): Promise<AutomationJob[]> {
+  const { tabId, result, rows, mode = 'body', signal, onFinished } = options;
+  if (!rows.length) return [];
+  const syntheticPage: ExtractedPage = {
+    url: result.originUrl,
+    title: result.listName,
+    text: '',
+    charCount: 0,
+    truncated: false,
+    keptRatio: 1,
+    estimatedTokens: 0,
+    method: 'onnara-document-list',
+    extractedAt: result.searchedAt,
+    structuredData: {
+      kind: 'onnara-document-list',
+      listName: result.listName,
+      columns: [],
+      rows: rows.map(row => ({
+        rowNumber: row.rowNumber,
+        reportDate: row.reportDate,
+        title: row.title,
+        sender: row.sender,
+        status: row.status,
+      })),
+    },
+  };
+  const titles = rows.map(row => row.title);
+  const listLocations = rows.map(row => result.pageLocations[row.pageNumber]);
+  return queueAttachmentDownloads({
+    tabId,
+    page: syntheticPage,
+    titles,
+    origin: 'chat',
+    mode,
+    ...(signal ? { signal } : {}),
+    listLocations,
+    ...(onFinished ? { onFinished: (job, index) => onFinished(job, rows[index]!, index) } : {}),
+  });
 }
 
 /**

@@ -16,6 +16,8 @@ import {
   type DocResultLookup,
 } from '@/lib/cache/doc-results';
 import { classifyScheduleIntent } from '@/lib/schedule/classify';
+import { classifySearchCriteria } from '@/lib/onnara/search-classify';
+import { hasAnyCriteria, SEARCH_SLASH, type DocumentSearchResult } from '@/lib/onnara/search-intent';
 import { patchFor, planFor, type SchedulePlan } from '@/lib/schedule/resolve';
 import { renderCancelled, renderList, renderOutcome, renderProblem } from '@/lib/schedule/report';
 import { addTask, deleteTask, listTasks, setTaskDone, updateTask } from '@/lib/schedule/store';
@@ -213,6 +215,8 @@ export interface ChatState {
   rerunLastCommand: (settings: Settings) => Promise<void>;
   /** `@일정` 자연어 명령. 조회는 바로 답하고, 쓰기는 확인 카드를 띄운다. */
   runSchedule: (text: string, settings: Settings) => Promise<void>;
+  /** `/검색` 문서등록대장 상세검색. 조건 해석 후 즉시 검색해 표로 보고한다. */
+  runSearch: (text: string, settings: Settings) => Promise<void>;
   /** 확인 카드의 응답. `null`이면 취소, 배열이면 그 항목만 실행한다. */
   commitSchedule: (ids: number[] | null) => Promise<void>;
   /** 에이전트 모드 전송 (Phase 5). 툴을 붙여 최대 8턴까지 돈다. */
@@ -460,6 +464,10 @@ export function createChatSession() {
     async runSchedule(text, settings) {
       await settled();
       await track(runScheduleIntent(set, get, text, settings, epochs));
+    },
+    async runSearch(text, settings) {
+      await settled();
+      await track(runDocumentSearch(set, get, text, settings, epochs));
     },
     async commitSchedule(ids) {
       await track(commitSchedulePlan(set, get, ids));
@@ -858,6 +866,110 @@ async function reportInto(
  * ★ 쓰기는 여기서 일어나지 않는다. 계획을 카드에 걸어 두고 끝낸다 — 실제 저장은
  *   사용자가 누른 뒤 commitSchedulePlan에서만 일어난다.
  */
+/** `/검색` 결과의 복사·후속 대화용 간결 텍스트 요약. 실제 표와 다운로드 UI는 SearchResultCard가 그린다. */
+function formatSearchSummaryText(result: DocumentSearchResult): string {
+  const cond = result.appliedLabels.length ? ` (${result.appliedLabels.join(' · ')})` : '';
+  const head = `${result.listName} 검색 결과: 총 ${result.totalCount}건${cond}`;
+  if (!result.rows.length) return `${head}\n조건에 맞는 공문이 없습니다.`;
+  const preview = result.rows.slice(0, 10).map(row =>
+    `- [${row.rowNumber}] ${row.reportDate} | ${row.title} | ${row.sender} | ${row.status}`,
+  );
+  if (result.rows.length > 10) preview.push(`… 외 ${result.rows.length - 10}건`);
+  return `${head}\n${preview.join('\n')}`;
+}
+
+/**
+ * `/검색` — 온나라 문서등록대장 상세검색을 즉시 수행하고 결과 테이블 메시지를 남긴다.
+ */
+async function runDocumentSearch(
+  set: Set,
+  get: Get,
+  text: string,
+  settings: Settings,
+  epochs: SessionEpochs,
+) {
+  const trimmed = text.trim();
+  if (!trimmed || get().streaming || get().loading) return;
+  const epoch = ++epochs.operation;
+  const owns = () => epoch === epochs.operation;
+  const ownSet = guardedSet(set, owns);
+  ownSet({ streaming: true, startedAt: Date.now(), abort: new AbortController(), error: null });
+  try {
+    const typed = `${SEARCH_SLASH} ${trimmed}`;
+    const conv = await ensureConversation(ownSet, get, typed, owns);
+    if (!conv || !owns()) return;
+
+    const startedAt = nextStamp(get());
+    await moveContextBoundary(ownSet, get, startedAt);
+    if (!owns()) return;
+
+    const userMsg = { conversationId: conv.id, role: 'user' as const, content: typed, createdAt: startedAt };
+    const userId = await addMessage(userMsg);
+    if (!owns()) return;
+    ownSet(s => ({ messages: [...s.messages, { ...userMsg, id: userId }] }));
+
+    const signal = get().abort!.signal;
+    ownSet({ documentProgress: '검색 조건을 해석하는 중입니다…' });
+    const { criteria } = await classifySearchCriteria(settings, trimmed, signal);
+    if (!owns() || signal.aborted) return;
+
+    if (!hasAnyCriteria(criteria)) {
+      ownSet({ error: { code: 'SEARCH_QUERY_REQUIRED', message: '' } });
+      return;
+    }
+
+    const tabId = await resolvePageTab(ownSet, get);
+    if (!owns() || signal.aborted) return;
+
+    ownSet({
+      documentProgress: criteria.imageSearch
+        ? '온나라 문서등록대장에서 이미지검색을 실행하는 중입니다 (최대 30~40초 소요)…'
+        : '온나라 문서등록대장에서 상세검색을 실행하는 중입니다…',
+    });
+
+    const timeoutMs = criteria.imageSearch ? 65_000 : 45_000;
+    const response = await sendToSW(
+      {
+        type: 'SEARCH_DOCUMENT_LEDGER',
+        ...(tabId !== null ? { tabId } : {}),
+        query: trimmed,
+        criteria,
+        maxRows: 100,
+      },
+      signal,
+      timeoutMs,
+    );
+    if (!owns() || signal.aborted) return;
+
+    if (response.type === 'ERROR') {
+      ownSet({ error: response.error });
+      return;
+    }
+    if (response.type !== 'DOCUMENT_LEDGER_SEARCHED') {
+      ownSet({ error: { code: 'UNKNOWN', message: '문서등록대장 검색 결과를 받지 못했습니다.' } });
+      return;
+    }
+
+    const assistantMsg = {
+      conversationId: conv.id,
+      role: 'assistant' as const,
+      content: formatSearchSummaryText(response.result),
+      origin: 'automation' as const,
+      searchResult: response.result,
+      createdAt: nextStamp(get()),
+    };
+    const msgId = await addMessage(assistantMsg);
+    if (!owns()) return;
+    ownSet(s => ({ messages: [...s.messages, { ...assistantMsg, id: msgId }] }));
+  } catch (error) {
+    const err = error instanceof OllamaError ? error : null;
+    const aborted = err?.code === 'ABORTED' || get().abort?.signal.aborted;
+    ownSet({ error: aborted ? null : toAppError(err, error) });
+  } finally {
+    ownSet({ streaming: false, abort: null, startedAt: null, documentProgress: null });
+  }
+}
+
 async function runScheduleIntent(
   set: Set,
   get: Get,

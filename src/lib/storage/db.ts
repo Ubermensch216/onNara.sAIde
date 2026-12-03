@@ -17,6 +17,7 @@ import type { InboxFeedbackExample } from '@/lib/inbox/personalize';
 import type { InboxDoc, InboxRun } from '@/lib/inbox/types';
 import type { UserRef } from '@/lib/storage/user-refs';
 import type { KnowledgeSource } from '@/lib/tongdal/evidence';
+import type { DocumentSearchResult } from '@/lib/onnara/search-intent';
 import { sameDocument } from '@/lib/messaging/protocol';
 
 export interface Conversation {
@@ -94,6 +95,8 @@ export interface StoredMessage {
    *   본문은 저장하지 않는다 — 원본은 TONGDAL에 있다.
    */
   sources?: KnowledgeSource[];
+  /** `/검색` 문서등록대장 상세검색 결과 테이블 데이터. 비인덱스 필드. */
+  searchResult?: DocumentSearchResult;
   createdAt: number;
 }
 

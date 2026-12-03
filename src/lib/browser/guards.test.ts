@@ -53,6 +53,9 @@ it('validates sender and rejects unapproved, expired, or non-HTTP actions', () =
   expect(validPanelRequest({ type: 'PREPARE_ACTION', tabId: 1, action: { kind: 'navigate', url: 'javascript:alert(1)' }, control: control() })).toBe(false);
   expect(validPanelRequest({ type: 'READ_DOCUMENT', tabId: 1, title: '감사자료 제출', budgetTokens: 2000, control: control() })).toBe(true);
   expect(validPanelRequest({ type: 'READ_DOCUMENT', tabId: 1, title: '', budgetTokens: 2000, control: control() })).toBe(false);
+  expect(validPanelRequest({ type: 'SEARCH_DOCUMENT_LEDGER', tabId: 1, query: '휴직 인사과', criteria: { title: '휴직' }, maxRows: 100, control: control() })).toBe(true);
+  expect(validPanelRequest({ type: 'SEARCH_DOCUMENT_LEDGER', query: '휴직', criteria: { title: '휴직' }, control: control() })).toBe(true);
+  expect(validPanelRequest({ type: 'SEARCH_DOCUMENT_LEDGER', tabId: 1, query: '', criteria: {}, control: control() })).toBe(false);
 });
 it('cancels the wait and notifies the worker when the browser ignores AbortSignal', async () => {
   const sendMessage = vi.fn(() => new Promise(() => {}));
