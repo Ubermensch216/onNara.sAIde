@@ -230,6 +230,9 @@ describe('executeAdvancedSearchInDom', () => {
     expect(res.submitted).toBe(true);
     expect((document.querySelector('input[name="startDt"]') as HTMLInputElement).value).toBe('2026.09.01');
     expect((document.querySelector('input[name="endDt"]') as HTMLInputElement).value).toBe('2026.10.31');
+    // 상단 기본 검색바 날짜 입력칸도 함께 동기화되어야 한다.
+    expect((document.querySelector('input[name="basicFrom"]') as HTMLInputElement).value).toBe('2026.09.01');
+    expect((document.querySelector('input[name="basicTo"]') as HTMLInputElement).value).toBe('2026.10.31');
     expect(res.effectiveDateRange).toEqual({
       from: '2026.09.01',
       to: '2026.10.31',
@@ -269,5 +272,35 @@ describe('executeAdvancedSearchInDom', () => {
   it('상세검색 버튼만 있어도 hasAdvancedSearchUi가 true를 반환한다', () => {
     mountOnnaraFixture(false);
     expect(hasAdvancedSearchUi()).toBe(true);
+  });
+
+  it('상단 헤더의 사용자 찾기 돋보기는 무시하고 상세검색 옆 돋보기 링크(<a href="#">)를 선택한다', async () => {
+    let userSearched = false;
+    let ledgerSearched = false;
+    document.body.innerHTML = `
+      <header id="header">
+        <input type="text" placeholder="사용자 찾기">
+        <button type="button" id="userSearchBtn" title="사용자 검색">검색</button>
+      </header>
+      <form id="ledgerForm">
+        <div class="search-bar">
+          <a href="#" id="refreshBtn" title="초기화">↻</a>
+          <a href="#" id="ledgerSearchIcon" class="btn_search" title="검색"><img src="/img/ico_search.png" alt="검색"></a>
+          <button type="button" id="btnDetail">상세검색</button>
+        </div>
+        <table id="advTable">
+          <tr><th>제목</th><td><input type="text" name="title"></td></tr>
+          <tr><th>공개여부</th><td><select name="open"><option value="">전체</option></select></td></tr>
+          <tr><th>시행구분</th><td><input type="checkbox"> 대내</td></tr>
+        </table>
+      </form>
+    `;
+    document.getElementById('userSearchBtn')!.addEventListener('click', () => { userSearched = true; });
+    document.getElementById('ledgerSearchIcon')!.addEventListener('click', () => { ledgerSearched = true; });
+
+    const res = await executeAdvancedSearchInDom({ title: '인사발령 & 승진' });
+    expect(res.submitted).toBe(true);
+    expect(userSearched).toBe(false);
+    expect(ledgerSearched).toBe(true);
   });
 });

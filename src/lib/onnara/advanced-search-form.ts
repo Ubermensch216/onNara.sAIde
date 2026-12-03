@@ -394,58 +394,285 @@ function checkMatchingBoxes(cell: HTMLElement | null, wantedValues: string[]): {
   return { matched, missed };
 }
 
+export const SEARCH_SUBMIT_MARK = 'data-saide-search-submit';
+export const SEARCH_INPUT_MARK = 'data-saide-search-input';
+export const SEARCH_DATE_FROM_MARK = 'data-saide-date-from';
+export const SEARCH_DATE_TO_MARK = 'data-saide-date-to';
+
+export interface SearchNetState {
+  started: number;
+  finished: number;
+  submitted: boolean;
+  at: number;
+}
+
+const EXCLUDED_BUTTON_AREA = 'header, #header, .header, .gnb, .top_menu, .top_wrap, [class*="gnb" i], [id*="gnb" i], [id*="header" i]';
+const EXCLUDED_BUTTON_PATTERN = /상세검색|상세조회|초기화|리셋|reset|사용자|직원|부서선택|과제카드|인쇄|닫기|user|member|org|print|close/i;
+
+function isExcludedSearchButton(el: HTMLElement, rawText: string, code: string): boolean {
+  if (el.closest(EXCLUDED_BUTTON_AREA)) return true;
+  if (EXCLUDED_BUTTON_PATTERN.test(rawText)) return true;
+  if (/(?:user|member|emp|org|print|reset|detail|close|taskcard)/i.test(code)) return true;
+  return false;
+}
+
+function scoreSearchCandidate(
+  el: HTMLElement,
+  toggleButton: HTMLElement | null,
+): { target: HTMLElement; score: number; desc: string } | null {
+  if (!isVisible(el)) return null;
+  const clickable = el.closest<HTMLElement>('button, a, input, [role="button"], [onclick]') ?? el;
+  if (!isVisible(clickable)) return null;
+  if (clickable.matches(':disabled, [aria-disabled="true"]')) return null;
+  if (toggleButton && (clickable === toggleButton || clickable.contains(toggleButton))) return null;
+
+  const img = clickable.tagName === 'IMG' ? clickable : clickable.querySelector('img');
+  const iconEl = clickable.querySelector('i, span, svg');
+  const rawText = [
+    clickable.textContent,
+    clickable.getAttribute('value'),
+    clickable.getAttribute('title'),
+    clickable.getAttribute('aria-label'),
+    clickable.getAttribute('alt'),
+    img?.getAttribute('alt'),
+    img?.getAttribute('title'),
+  ].filter(Boolean).join(' ').trim();
+  const code = [
+    clickable.getAttribute('onclick'),
+    clickable.getAttribute('href'),
+    clickable.id,
+    clickable.className,
+    img?.getAttribute('src'),
+    iconEl?.className,
+  ].filter(Boolean).join(' ').toLowerCase();
+
+  if (isExcludedSearchButton(clickable, rawText, code)) return null;
+
+  const norm = normalizeText(rawText);
+  let score = 0;
+  if (norm === '검색' || norm === '조회' || norm === '검색하기' || norm === 'search') score += 14;
+  else if (norm.includes('검색') || norm.includes('조회')) score += 8;
+  if (/(?:fn_?|go|do|btn_?|ico_?|icon_?)?search|srch|find|조회|검색|submit/i.test(code)) score += 7;
+  if (clickable instanceof HTMLInputElement && (clickable.type === 'submit' || clickable.type === 'image')) score += 4;
+
+  // 온나라 문서등록대장: `[↻ 새로고침] [🔍 검색] [상세검색]` 처럼 상세검색 토글 바로 앞 인접 버튼에 가산점!
+  if (toggleButton && clickable.nextElementSibling === toggleButton) {
+    score += 12;
+  } else if (toggleButton && toggleButton.parentElement && toggleButton.parentElement.contains(clickable)) {
+    score += 4;
+  }
+
+  if (score <= 0) return null;
+  const desc = `<${clickable.tagName.toLowerCase()}${clickable.id ? `#${clickable.id}` : ''}${rawText ? ` "${rawText.slice(0, 30)}"` : ''}>`;
+  return { target: clickable, score, desc };
+}
+
 /**
  * 검색 실행 버튼(돋보기·검색·조회)을 찾는다.
- * ★ '상세검색' 토글 버튼은 반드시 제외한다.
+ *
+ * ★ 우선순위:
+ *   1) 상세검색 표 내부 또는 바로 아래 하단 버튼 바
+ *   2) '상세검색' 토글 버튼과 같은 검색바(부모/조부모) — 온나라 기본 검색바의 `[🔍] [상세검색]` 구조
+ *   3) 상세검색 표를 감싸는 form 내부
+ *   4) 문서 전체 (글로벌 헤더·사용자 찾기·초기화·상세검색 버튼은 모두 제외)
  */
 export function findSearchSubmitButton(
   root: ParentNode = document,
   container?: HTMLElement | null,
 ): HTMLElement | null {
+  const toggleButton = findAdvancedSearchToggleButton(root);
   const scopes: ParentNode[] = [];
+
+  if (container) {
+    scopes.push(container);
+    if (container.nextElementSibling instanceof HTMLElement && !container.nextElementSibling.querySelector('table')) {
+      scopes.push(container.nextElementSibling);
+    }
+  }
+  if (toggleButton?.parentElement) {
+    scopes.push(toggleButton.parentElement);
+    if (toggleButton.parentElement.parentElement) {
+      scopes.push(toggleButton.parentElement.parentElement);
+    }
+  }
   if (container) {
     const form = container.closest('form');
-    if (form) scopes.push(form);
-    scopes.push(container);
+    if (form && !scopes.includes(form)) scopes.push(form);
   }
-  scopes.push(root);
+  if (!scopes.includes(root)) scopes.push(root);
 
-  const isToggleText = (norm: string) =>
-    norm.includes('상세검색') || norm.includes('상세조회') || norm.includes('초기화') || norm.includes('리셋');
+  const SELECTOR = 'button, input[type="submit"], input[type="button"], input[type="image"], a, [role="button"], [onclick], span[class*="search" i], span[class*="srch" i], img[src*="search" i], img[alt*="검색"], img[title*="검색"]';
 
   for (const scope of scopes) {
-    const candidates = [...scope.querySelectorAll<HTMLElement>(
-      'button, input[type="submit"], input[type="button"], input[type="image"], a[onclick], a[href^="javascript"], [role="button"]',
-    )];
-    const scored: Array<{ el: HTMLElement; score: number; desc: string }> = [];
-    for (const el of candidates) {
-      if (!isVisible(el)) continue;
-      if (el.matches(':disabled, [aria-disabled="true"]')) continue;
-      const img = el.querySelector('img');
-      const rawText = [
-        el.textContent,
-        el.getAttribute('value'),
-        el.getAttribute('title'),
-        el.getAttribute('aria-label'),
-        el.getAttribute('alt'),
-        img?.getAttribute('alt'),
-        img?.getAttribute('title'),
-      ].filter(Boolean).join(' ').trim();
-      const norm = normalizeText(rawText);
-      if (isToggleText(norm)) continue;
-
-      const code = `${el.getAttribute('onclick') ?? ''} ${el.getAttribute('href') ?? ''} ${el.id} ${el.className} ${img?.getAttribute('src') ?? ''}`.toLowerCase();
-      let score = 0;
-      if (norm === '검색' || norm === '조회' || norm === '검색하기' || norm === 'search') score += 10;
-      else if (norm.includes('검색') || norm.includes('조회')) score += 6;
-      if (/(?:fn_?|go|do)?search|btn_?search|ico_?search|submit/i.test(code)) score += 5;
-      if (el instanceof HTMLInputElement && el.type === 'submit') score += 4;
-      if (score > 0) scored.push({ el, score, desc: rawText || el.id || el.tagName });
+    const seen = new Set<HTMLElement>();
+    const scored: Array<{ target: HTMLElement; score: number; desc: string }> = [];
+    for (const el of scope.querySelectorAll<HTMLElement>(SELECTOR)) {
+      const hit = scoreSearchCandidate(el, toggleButton);
+      if (!hit || seen.has(hit.target)) continue;
+      seen.add(hit.target);
+      scored.push(hit);
     }
     scored.sort((a, b) => b.score - a.score);
-    if (scored[0]) return scored[0].el;
+    if (scored[0]) return scored[0].target;
   }
   return null;
+}
+
+/**
+ * MAIN world에서 표지(`SEARCH_SUBMIT_MARK`)가 붙은 검색 버튼을 클릭하고
+ * XHR / fetch / form.submit 발생 여부를 감시한다.
+ * ★ `chrome.scripting.executeScript`의 `func`로 직렬화되므로 바깥 이름을 참조하지 않는다.
+ */
+export function clickMarkedSearchButton(
+  submitMark: string,
+  inputMark: string,
+  dateFromMark?: string,
+  dateToMark?: string,
+): { clicked: boolean; desc?: string; actualFrom?: string; actualTo?: string } {
+  const button = document.querySelector<HTMLElement>(`[${submitMark}]`);
+  const input = document.querySelector<HTMLInputElement>(`[${inputMark}]`);
+  if (!button) return { clicked: false };
+  button.removeAttribute(submitMark);
+  if (input) input.removeAttribute(inputMark);
+
+  const w = window as unknown as {
+    __saide_search_net?: { started: number; finished: number; submitted: boolean; at: number };
+    __saide_search_hooked?: boolean;
+    jQuery?: (el: Element) => {
+      trigger?: (ev: string) => void;
+      datepicker?: (cmd: string, val?: Date) => void;
+      hasClass?: (cls: string) => boolean;
+    };
+    $?: (el: Element) => {
+      trigger?: (ev: string) => void;
+      datepicker?: (cmd: string, val?: Date) => void;
+      hasClass?: (cls: string) => boolean;
+    };
+  };
+
+  // ★ MAIN world에서 jQuery datepicker 및 날짜 input/hidden 최종 동기화
+  const syncDates = (mark: string | undefined, fireEvents: boolean): string | undefined => {
+    if (!mark) return undefined;
+    const targets = [...document.querySelectorAll<HTMLInputElement>(`[${mark}]`)];
+    let firstVal: string | undefined;
+    const jq = w.jQuery || w.$;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+
+    for (const el of targets) {
+      const payload = el.getAttribute(mark) || '';
+      const sep = payload.indexOf('|');
+      const isoDate = sep >= 0 ? payload.slice(0, sep) : payload;
+      const formatted = sep >= 0 ? payload.slice(sep + 1) : payload;
+      if (!fireEvents) el.removeAttribute(mark);
+      if (!formatted) continue;
+
+      if (fireEvents && jq && el.type !== 'hidden') {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+        if (m) {
+          try {
+            const $el = jq(el);
+            if (typeof $el?.datepicker === 'function' && $el.hasClass?.('hasDatepicker')) {
+              $el.datepicker('setDate', new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+            }
+          } catch { /* ignore */ }
+        }
+      }
+      if (el.value !== formatted) {
+        if (setter) setter.call(el, formatted);
+        else el.value = formatted;
+        if (fireEvents) {
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+      if (firstVal === undefined && el.type !== 'hidden') firstVal = el.value;
+    }
+    return firstVal;
+  };
+
+  // 1차: datepicker + change 이벤트로 내부 상태 갱신
+  syncDates(dateFromMark, true);
+  syncDates(dateToMark, true);
+  // 2차: 온나라의 1개월/6개월 자동연동 스크립트가 값을 이전 연도로 덮어썼을 경우 이벤트 없이 최종 값 확정
+  const actualFrom = syncDates(dateFromMark, false);
+  const actualTo = syncDates(dateToMark, false);
+
+  const state = { started: 0, finished: 0, submitted: false, at: Date.now() };
+  w.__saide_search_net = state;
+
+  if (!w.__saide_search_hooked) {
+    w.__saide_search_hooked = true;
+    try {
+      const origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function (...args: Parameters<XMLHttpRequest['send']>) {
+        const cur = w.__saide_search_net;
+        if (cur) {
+          cur.started++;
+          this.addEventListener('loadend', () => {
+            if (w.__saide_search_net === cur) cur.finished++;
+          }, { once: true });
+        }
+        return origSend.apply(this, args);
+      };
+    } catch { /* ignore */ }
+    try {
+      const origFetch = window.fetch;
+      window.fetch = function (...args: Parameters<typeof window.fetch>) {
+        const cur = w.__saide_search_net;
+        if (cur) cur.started++;
+        return origFetch.apply(this, args).finally(() => {
+          if (cur && w.__saide_search_net === cur) cur.finished++;
+        });
+      };
+    } catch { /* ignore */ }
+    try {
+      const origSubmit = HTMLFormElement.prototype.submit;
+      HTMLFormElement.prototype.submit = function (...args: Parameters<HTMLFormElement['submit']>) {
+        const cur = w.__saide_search_net;
+        if (cur) cur.submitted = true;
+        return origSubmit.apply(this, args);
+      };
+    } catch { /* ignore */ }
+  }
+
+  // jQuery 이벤트가 바인딩된 입력칸 동기화
+  try {
+    const jq = w.jQuery || w.$;
+    if (jq && input) jq(input)?.trigger?.('change');
+  } catch { /* ignore */ }
+
+  const desc = `<${button.tagName.toLowerCase()}${button.id ? `#${button.id}` : ''}${button.className ? `.${String(button.className).trim().split(/\s+/).slice(0, 2).join('.')}` : ''}>`;
+  try {
+    button.click();
+  } catch { /* ignore */ }
+
+  // 클릭으로 아무 요청도 일어나지 않으면 입력칸 Enter 폴백을 한 번 더 시도한다.
+  if (input) {
+    setTimeout(() => {
+      if (w.__saide_search_net === state && state.started === 0 && !state.submitted) {
+        try {
+          input.focus();
+          const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+          input.dispatchEvent(new KeyboardEvent('keydown', opts));
+          input.dispatchEvent(new KeyboardEvent('keypress', opts));
+          input.dispatchEvent(new KeyboardEvent('keyup', opts));
+        } catch { /* ignore */ }
+      }
+    }, 350);
+  }
+
+  return {
+    clicked: true,
+    desc,
+    ...(actualFrom ? { actualFrom } : {}),
+    ...(actualTo ? { actualTo } : {}),
+  };
+}
+
+/** MAIN world의 검색 네트워크 감시 상태를 읽는다. */
+export function readSearchNetState(): SearchNetState | null {
+  const w = window as unknown as { __saide_search_net?: SearchNetState };
+  return w.__saide_search_net ?? null;
 }
 
 export interface PreparedAdvancedSearch {
@@ -499,12 +726,14 @@ export async function prepareAdvancedSearchInDom(
     { value: criteria.prodRegNumber, label: '생산등록번호', exact: ['생산등록번호'] },
   ];
 
+  let primaryInput: HTMLInputElement | null = null;
   for (const field of textFields) {
     if (!field.value) continue;
     const cell = findPair(pairs, field.exact, field.fallback);
     const input = cell ? [...cell.querySelectorAll('input')].find(el => isTextControl(el) && isVisible(el)) : undefined;
     if (input) {
       setInputValue(input, field.value);
+      primaryInput ??= input;
       applied.push(field.label);
     } else {
       missing.push(field.label);
@@ -560,20 +789,58 @@ export async function prepareAdvancedSearchInDom(
   }
 
   // 5. 보고일자 (명시된 경우에만 덮어쓴다. 미지정이면 기본 기간 유지)
+  for (const old of root.querySelectorAll(`[${SEARCH_DATE_FROM_MARK}]`)) old.removeAttribute(SEARCH_DATE_FROM_MARK);
+  for (const old of root.querySelectorAll(`[${SEARCH_DATE_TO_MARK}]`)) old.removeAttribute(SEARCH_DATE_TO_MARK);
+
   if (criteria.dateFrom || criteria.dateTo) {
     const dateCell = findPair(pairs, ['보고일자', '등록일자', '기간'], ['보고일자', '등록일자']);
     const dateInputs = readDateInputs(dateCell);
+    const applyDateInput = (el: HTMLInputElement, isoDate: string, mark: string): string => {
+      const formatted = formatDateForInput(isoDate, el.value);
+      setInputValue(el, formatted);
+      el.setAttribute(mark, `${isoDate}|${formatted}`);
+      return formatted;
+    };
+
     if (dateInputs.length >= 2) {
       if (criteria.dateFrom) {
-        const formatted = formatDateForInput(criteria.dateFrom, dateInputs[0]!.value);
-        setInputValue(dateInputs[0]!, formatted);
-        effectiveDateRange.from = formatted;
+        effectiveDateRange.from = applyDateInput(dateInputs[0]!, criteria.dateFrom, SEARCH_DATE_FROM_MARK);
       }
       if (criteria.dateTo) {
-        const formatted = formatDateForInput(criteria.dateTo, dateInputs[1]!.value);
-        setInputValue(dateInputs[1]!, formatted);
-        effectiveDateRange.to = formatted;
+        effectiveDateRange.to = applyDateInput(dateInputs[1]!, criteria.dateTo, SEARCH_DATE_TO_MARK);
       }
+
+      // ★ 같은 폼(또는 기본 검색바)의 동기화 날짜 입력칸과 hidden 날짜 필드도 함께 맞춘다.
+      //   일부 온나라 판본은 상단 기본 검색바 날짜나 hidden input을 실제 조회 파라미터로 보낸다.
+      const formScope: ParentNode = container.closest('form') ?? root;
+      const DATE_VALUE_RE = /^\d{4}[.\-/]\d{2}[.\-/]\d{2}$/;
+      const otherVisibleDates = [...formScope.querySelectorAll<HTMLInputElement>('input')]
+        .filter(el =>
+          !dateInputs.includes(el) &&
+          !container.contains(el) &&
+          isTextControl(el) &&
+          isVisible(el) &&
+          DATE_VALUE_RE.test(el.value.trim()),
+        );
+      if (otherVisibleDates.length >= 2) {
+        if (criteria.dateFrom) applyDateInput(otherVisibleDates[0]!, criteria.dateFrom, SEARCH_DATE_FROM_MARK);
+        if (criteria.dateTo) applyDateInput(otherVisibleDates[1]!, criteria.dateTo, SEARCH_DATE_TO_MARK);
+      }
+
+      const HIDDEN_DATE_RE = /^\d{4}[.\-/]?\d{2}[.\-/]?\d{2}$/;
+      const START_NAME_RE = /(?:start|from|bgn|sdate|frdt|sdt|srchfr)/i;
+      const END_NAME_RE = /(?:end|to|edate|todt|edt|srchto)/i;
+      for (const hidden of formScope.querySelectorAll<HTMLInputElement>('input[type="hidden"]')) {
+        const val = hidden.value.trim();
+        if (!HIDDEN_DATE_RE.test(val)) continue;
+        const key = `${hidden.name} ${hidden.id}`;
+        if (criteria.dateFrom && START_NAME_RE.test(key) && !END_NAME_RE.test(key)) {
+          applyDateInput(hidden, criteria.dateFrom, SEARCH_DATE_FROM_MARK);
+        } else if (criteria.dateTo && END_NAME_RE.test(key) && !START_NAME_RE.test(key)) {
+          applyDateInput(hidden, criteria.dateTo, SEARCH_DATE_TO_MARK);
+        }
+      }
+
       effectiveDateRange.isDefault = false;
       applied.push('보고일자');
     } else {
@@ -619,7 +886,7 @@ export async function prepareAdvancedSearchInDom(
     }
   }
 
-  // 8. 검색 버튼 탐색
+  // 8. 검색 버튼 탐색 및 MAIN world 클릭용 표지 부착
   const submitBtn = findSearchSubmitButton(root, container);
   if (!submitBtn) {
     return {
@@ -632,7 +899,12 @@ export async function prepareAdvancedSearchInDom(
     };
   }
 
-  const buttonDescription = (submitBtn.textContent || submitBtn.getAttribute('title') || submitBtn.getAttribute('alt') || submitBtn.id || '검색').trim();
+  for (const old of root.querySelectorAll(`[${SEARCH_SUBMIT_MARK}]`)) old.removeAttribute(SEARCH_SUBMIT_MARK);
+  for (const old of root.querySelectorAll(`[${SEARCH_INPUT_MARK}]`)) old.removeAttribute(SEARCH_INPUT_MARK);
+  submitBtn.setAttribute(SEARCH_SUBMIT_MARK, '1');
+  if (primaryInput) primaryInput.setAttribute(SEARCH_INPUT_MARK, '1');
+
+  const buttonDescription = (submitBtn.textContent || submitBtn.getAttribute('title') || submitBtn.getAttribute('alt') || submitBtn.id || submitBtn.className || submitBtn.tagName).trim();
   return {
     submitButton: submitBtn,
     applied,

@@ -152,15 +152,11 @@ export default defineUnlistedScript(() => {
             unsupported: prepared.unsupported,
             effectiveDateRange: prepared.effectiveDateRange,
             previousFingerprint,
+            ...(prepared.buttonDescription ? { buttonDescription: prepared.buttonDescription } : {}),
             ...(prepared.error ? { error: prepared.error } : {}),
           } satisfies ContentToSW);
-          // 응답 포트가 닫힌 뒤 검색 버튼을 눌러야 같은 프레임 리로드·폼 제출에도 응답이 보존된다.
-          if (prepared.submitButton) {
-            const btn = prepared.submitButton;
-            setTimeout(() => {
-              if (Date.now() < msg.control.deadline && !cancelled.has(msg.control.id)) btn.click();
-            }, 0);
-          }
+          // ★ 실제 검색 버튼 클릭은 Service Worker가 MAIN world(clickMarkedSearchButton)에서 수행한다.
+          //   그래야 온나라의 페이지 스크립트·jQuery 핸들러·XHR/form.submit 감시가 모두 정확히 동작한다.
         } else if (msg.type === 'PROBE_LEDGER_SCREEN') {
           const list = extractStructuredDocumentList();
           sendResponse({

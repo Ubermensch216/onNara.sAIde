@@ -78,6 +78,9 @@ describe('extractDateRange — 주·달·해', () => {
     expect(range('올해 문서')).toEqual({ from: '2026-01-01', to: '2026-12-31' });
     expect(range('작년 문서')).toEqual({ from: '2025-01-01', to: '2025-12-31' });
     expect(range('2026.08.01 ~ 2026.09.15 문서')).toEqual({ from: '2026-08-01', to: '2026-09-15' });
+    expect(range('2020년부터 2026년까지 인사발령')).toEqual({ from: '2020-01-01', to: '2026-12-31' });
+    expect(range('2020~2026년 문서')).toEqual({ from: '2020-01-01', to: '2026-12-31' });
+    expect(range('2025년 6월부터 2026년 3월까지')).toEqual({ from: '2025-06-01', to: '2026-03-31' });
   });
 });
 

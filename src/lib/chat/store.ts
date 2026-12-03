@@ -17,7 +17,7 @@ import {
 } from '@/lib/cache/doc-results';
 import { classifyScheduleIntent } from '@/lib/schedule/classify';
 import { classifySearchCriteria } from '@/lib/onnara/search-classify';
-import { hasAnyCriteria, SEARCH_SLASH, type DocumentSearchResult } from '@/lib/onnara/search-intent';
+import { hasAnyCriteria, SEARCH_SLASH, splitDateRangeByYear, type DocumentSearchResult } from '@/lib/onnara/search-intent';
 import { patchFor, planFor, type SchedulePlan } from '@/lib/schedule/resolve';
 import { renderCancelled, renderList, renderOutcome, renderProblem } from '@/lib/schedule/report';
 import { addTask, deleteTask, listTasks, setTaskDone, updateTask } from '@/lib/schedule/store';
@@ -921,13 +921,18 @@ async function runDocumentSearch(
     const tabId = await resolvePageTab(ownSet, get);
     if (!owns() || signal.aborted) return;
 
+    const { chunks } = splitDateRangeByYear(criteria.dateFrom, criteria.dateTo);
     ownSet({
-      documentProgress: criteria.imageSearch
-        ? '온나라 문서등록대장에서 이미지검색을 실행하는 중입니다 (최대 30~40초 소요)…'
-        : '온나라 문서등록대장에서 상세검색을 실행하는 중입니다…',
+      documentProgress: chunks.length > 1
+        ? `온나라 1년 제한에 맞춰 ${chunks.length}개 연도로 나누어 검색하는 중입니다…`
+        : criteria.imageSearch
+          ? '온나라 문서등록대장에서 이미지검색을 실행하는 중입니다 (최대 30~40초 소요)…'
+          : '온나라 문서등록대장에서 상세검색을 실행하는 중입니다…',
     });
 
-    const timeoutMs = criteria.imageSearch ? 65_000 : 45_000;
+    // validControl 상한(180초) 이내로 분할 구간 수에 비례해 타임아웃을 확보한다.
+    const baseTimeout = criteria.imageSearch ? 65_000 : 45_000;
+    const timeoutMs = Math.min(170_000, baseTimeout + Math.max(0, chunks.length - 1) * 20_000);
     const response = await sendToSW(
       {
         type: 'SEARCH_DOCUMENT_LEDGER',

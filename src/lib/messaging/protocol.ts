@@ -366,6 +366,7 @@ export type ContentToSW =
       unsupported: string[];
       effectiveDateRange: { from?: string; to?: string; isDefault: boolean };
       previousFingerprint: string;
+      buttonDescription?: string;
       error?: string;
     }
   | { type: 'LEDGER_SCREEN_PROBED'; hasAdvancedSearch: boolean; listName?: string }

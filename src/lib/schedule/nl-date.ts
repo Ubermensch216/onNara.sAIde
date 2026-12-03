@@ -64,6 +64,30 @@ export function extractDateRange(prompt: string, base: Date | string = new Date(
   const year = today.getFullYear();
   const month = today.getMonth() + 1;
 
+  /* ── 다중 연도 구간 (2020년부터 2026년까지, 2020~2026년, 2025년 6월부터 2026년 3월까지) ── */
+  const yearMonthSpan = /(\d{4})\s*년\s*(\d{1,2})\s*월\s*(?:부터|에서|~|-)\s*(\d{4})\s*년\s*(\d{1,2})\s*월/.exec(text);
+  if (yearMonthSpan) {
+    const fy = Number(yearMonthSpan[1]);
+    const fm = Number(yearMonthSpan[2]);
+    const ty = Number(yearMonthSpan[3]);
+    const tm = Number(yearMonthSpan[4]);
+    if (fy >= 2000 && fy <= 2100 && ty >= 2000 && ty <= 2100 && inMonthRange(fm) && inMonthRange(tm)) {
+      const start = monthRange(fy, fm).from;
+      const end = monthRange(ty, tm).to;
+      return start <= end ? { from: start, to: end } : { from: monthRange(ty, tm).from, to: monthRange(fy, fm).to };
+    }
+  }
+
+  const yearSpan = /(\d{4})\s*년?(?:도)?\s*(?:부터|에서|~|-)\s*(\d{4})\s*년(?:도)?/.exec(text);
+  if (yearSpan) {
+    const y1 = Number(yearSpan[1]);
+    const y2 = Number(yearSpan[2]);
+    if (y1 >= 2000 && y1 <= 2100 && y2 >= 2000 && y2 <= 2100) {
+      const [startY, endY] = y1 <= y2 ? [y1, y2] : [y2, y1];
+      return { from: `${startY}-01-01`, to: `${endY}-12-31` };
+    }
+  }
+
   /* ── 명시적 날짜 구간 (2026.11.01 ~ 2026.12.03 등) ── */
   const isoSpan = /(\d{4})[.\-/]\s*(\d{1,2})[.\-/]\s*(\d{1,2})\s*(?:부터|에서|~|-)\s*(\d{4})[.\-/]\s*(\d{1,2})[.\-/]\s*(\d{1,2})/.exec(text);
   if (isoSpan) {

@@ -17,7 +17,8 @@ import { clearDownloadName, registerDownloadNaming, reserveDownloadName } from '
 import { bodyMarkdown, markdownDataUrl } from '@/lib/nunchi/body-text';
 import { documentReadState, isDocumentLedgerList, isReceivedDocumentList, normalizeForMatch, sameDocumentTitle, type StructuredDocumentList } from '@/lib/onnara/document-list';
 import { loadDocLedgerLocation, saveDocLedgerLocation } from '@/lib/onnara/ledger-location';
-import { formatAppliedCriteriaLabels, type AdvancedSearchCriteria, type DocumentSearchResult, type SearchResultRow } from '@/lib/onnara/search-intent';
+import { clickMarkedSearchButton, readSearchNetState, SEARCH_DATE_FROM_MARK, SEARCH_DATE_TO_MARK, SEARCH_INPUT_MARK, SEARCH_SUBMIT_MARK, type SearchNetState } from '@/lib/onnara/advanced-search-form';
+import { formatAppliedCriteriaLabels, splitDateRangeByYear, type AdvancedSearchCriteria, type DocumentSearchResult, type SearchResultRow } from '@/lib/onnara/search-intent';
 import {
   clickMarkedReadButton, READ_BUTTON_MARK, READ_DIALOG_ATTR, READ_FAILURE_PATTERN, READ_SUCCESS_PATTERN, readMarkReadDialogs,
 } from '@/lib/onnara/mark-read';
@@ -3301,10 +3302,10 @@ export async function collectInbox(
 
 /* ── 문서등록대장 상세검색 (`/검색`) ───────────────────── */
 
-const SEARCH_RESULT_WAIT_MS = 18_000;
-const SEARCH_IMAGE_WAIT_MS = 40_000;
+const SEARCH_RESULT_WAIT_MS = 22_000;
+const SEARCH_IMAGE_WAIT_MS = 45_000;
 const SEARCH_SETTLE_MS = 600;
-const SEARCH_MIN_WAIT_SAME_LIST_MS = 2500;
+const SEARCH_NO_TRIGGER_LIMIT_MS = 6_000;
 const SEARCH_MAX_PAGES = 5;
 
 function toSearchResultRows(
@@ -3562,22 +3563,36 @@ export async function searchDocumentLedger(
     };
   }
 
-  let workTabId: number | undefined;
+  const targetTabId = sourceTabId;
   try {
-    const duplicate = await duplicateWorkTab(sourceTabId);
-    if (!duplicate || typeof duplicate.id !== 'number') {
-      return { type: 'ERROR', error: { code: 'UNKNOWN', message: '검색용 백그라운드 작업 탭을 만들지 못했습니다.' } };
+    // 온나라 본 화면에서도 문서등록대장 상세검색 결과가 함께 표시되도록 대상 탭을 활성화한다.
+    if (!sourceTab.active) {
+      await chrome.tabs.update(targetTabId, { active: true }).catch(() => undefined);
     }
-    workTabId = duplicate.id;
-    await keepBackground(workTabId, sourceTab);
 
-    // 작업 탭에서 문서등록대장 준비: 저장 위치 복원 우선 → 실패하거나 위치가 없으면 메뉴 자동 이동
+    // 실제 온나라 탭에서 문서등록대장 준비: 이미 문서등록대장이면 그대로, 아니면 메뉴 자동 이동 → 실패 시 저장 위치 복원
     let ledgerFrameId = 0;
     let ready = false;
-    if (ledgerLocation) {
+    const alreadyProbed = await probeLedgerInTab(targetTabId, taskControl);
+    if (alreadyProbed) {
+      ledgerFrameId = alreadyProbed.frameId;
+      listName = alreadyProbed.listName || listName;
+      ready = true;
+    }
+
+    if (!ready) {
+      const moved = await navigateWorkTabToDocLedger(targetTabId, taskControl);
+      if (moved) {
+        ledgerFrameId = moved.frameId;
+        listName = moved.listName || listName;
+        ready = true;
+      }
+    }
+
+    if (!ready && ledgerLocation) {
       try {
         const restoredPage = await waitForDocumentList(
-          workTabId,
+          targetTabId,
           inboxTarget(listName),
           LOCATE_BUDGET_TOKENS,
           taskControl,
@@ -3588,30 +3603,24 @@ export async function searchDocumentLedger(
         ready = true;
       } catch (restoreError) {
         if (cancelled.has(control.id)) throw restoreError;
-        // 저장 위치 복원에 실패하면 아래 자동 메뉴 이동으로 폴백한다.
       }
     }
 
     if (!ready) {
-      const moved = await navigateWorkTabToDocLedger(workTabId, taskControl);
-      if (!moved) {
-        return {
-          type: 'ERROR',
-          error: {
-            code: 'UNKNOWN',
-            message: '문서등록대장 화면으로 자동 이동하지 못했습니다.',
-            hint: '온나라에 로그인된 화면에서 "문서대장 > 문서등록대장" 메뉴가 보이는지 확인하거나, 문서등록대장을 한 번 연 뒤 다시 /검색을 실행해 주세요.',
-          },
-        };
-      }
-      ledgerFrameId = moved.frameId;
-      listName = moved.listName || listName;
+      return {
+        type: 'ERROR',
+        error: {
+          code: 'UNKNOWN',
+          message: '문서등록대장 화면으로 자동 이동하지 못했습니다.',
+          hint: '온나라에 로그인된 화면에서 "문서대장 > 문서등록대장" 메뉴가 보이는지 확인하거나, 문서등록대장을 연 뒤 다시 /검색을 실행해 주세요.',
+        },
+      };
     }
 
-    // 3. 상세검색 실행 (목록 프레임 우선, 폼이 부모 프레임에 있는 경우 상위 프레임 폴백)
-    await injectDialogInterceptor(workTabId, ledgerFrameId, false);
+    // 3. 상세검색 실행 (1년 초과 다중 연도 구간은 온나라 1년 제한에 맞춰 연도별로 자동 분할 순차 검색)
+    await injectDialogInterceptor(targetTabId, ledgerFrameId, false);
     const frameCandidates: number[] = [ledgerFrameId];
-    const allFrames = await chrome.webNavigation?.getAllFrames({ tabId: workTabId }).catch(() => null);
+    const allFrames = await chrome.webNavigation?.getAllFrames({ tabId: targetTabId }).catch(() => null);
     const byId = new Map(allFrames?.map(f => [f.frameId, f]) ?? []);
     let parentId = byId.get(ledgerFrameId)?.parentFrameId ?? -1;
     while (parentId >= 0) {
@@ -3619,176 +3628,316 @@ export async function searchDocumentLedger(
       parentId = byId.get(parentId)?.parentFrameId ?? -1;
     }
 
-    let execReply: (ContentToSW & { type: 'ADVANCED_SEARCH_EXECUTED' }) | null = null;
-    let execFrameId = ledgerFrameId;
-    for (const fId of frameCandidates) {
-      const reply = await sendToFrame(workTabId, fId, {
-        type: 'EXECUTE_ADVANCED_SEARCH',
-        criteria,
-        control: taskControl,
-      });
-      if (reply.type === 'ADVANCED_SEARCH_EXECUTED') {
-        execReply = reply;
-        execFrameId = fId;
-        if (reply.submitted) break;
-      }
+    const { chunks, truncatedChunks } = splitDateRangeByYear(criteria.dateFrom, criteria.dateTo);
+    const searchPasses: Array<{ criteria: AdvancedSearchCriteria; label?: string }> = chunks.length
+      ? chunks.map(chunk => ({
+          criteria: { ...criteria, dateFrom: chunk.from, dateTo: chunk.to },
+          label: chunk.label,
+        }))
+      : [{ criteria }];
+
+    const combinedRows: SearchResultRow[] = [];
+    const seenRowIds = new Set<string>();
+    const combinedPageLocations: Record<number, DocumentListLocation> = {};
+    let nextPageSlot = 1;
+    let combinedTotal = 0;
+    let combinedTruncated = false;
+    const warningsSet = new Set<string>();
+    let finalListName = listName;
+    let lastEffectiveDateRange: { from?: string; to?: string; isDefault: boolean } | undefined;
+
+    if (truncatedChunks) {
+      warningsSet.add('조회 기간이 10년을 초과하여 최근 10개 연도만 분할 검색했습니다.');
     }
 
-    if (!execReply || !execReply.submitted) {
-      return {
-        type: 'ERROR',
-        error: {
-          code: 'UNKNOWN',
-          message: execReply?.error || '문서등록대장 상세검색을 실행하지 못했습니다.',
-          hint: '온나라 문서등록대장 화면에 "상세검색" 버튼이 표시되어 있는지 확인해 주세요.',
-        },
-      };
-    }
-
-    // 4. 검색 결과 갱신 대기 + 온나라 경고/타임아웃 alert 감지
-    const waitLimit = criteria.imageSearch ? SEARCH_IMAGE_WAIT_MS : SEARCH_RESULT_WAIT_MS;
-    const waitStarted = Date.now();
-    const waitDeadline = Math.min(taskControl.deadline - 1500, waitStarted + waitLimit);
-    let latestList: StructuredDocumentList | null = null;
-    let changedFingerprint = false;
-    let lastFingerprint = '';
-    let stableSince = 0;
-
-    while (Date.now() < waitDeadline) {
+    for (let passIdx = 0; passIdx < searchPasses.length; passIdx++) {
       assertCurrent(taskControl, '', cancelled.has(control.id));
-      await delay(350);
+      const pass = searchPasses[passIdx]!;
+      const remainingRows = maxRows - combinedRows.length;
+      if (remainingRows <= 0) {
+        combinedTruncated = true;
+        break;
+      }
 
-      const dialog = await checkDialogMessage(workTabId, execFrameId, taskControl);
-      if (dialog) {
+      let execReply: (ContentToSW & { type: 'ADVANCED_SEARCH_EXECUTED' }) | null = null;
+      let execFrameId = ledgerFrameId;
+      for (const fId of frameCandidates) {
+        const reply = await sendToFrame(targetTabId, fId, {
+          type: 'EXECUTE_ADVANCED_SEARCH',
+          criteria: pass.criteria,
+          control: taskControl,
+        });
+        if (reply.type === 'ADVANCED_SEARCH_EXECUTED') {
+          execReply = reply;
+          execFrameId = fId;
+          if (reply.submitted) break;
+        }
+      }
+
+      if (!execReply || !execReply.submitted) {
+        if (passIdx > 0 && combinedRows.length > 0) {
+          warningsSet.add(`${pass.label ?? '일부 구간'} 검색을 건너뛰었습니다: ${execReply?.error || '상세검색 영역을 찾지 못함'}`);
+          break;
+        }
         return {
           type: 'ERROR',
           error: {
             code: 'UNKNOWN',
-            message: `온나라 검색 오류: ${dialog.trim()}`,
-            hint: criteria.imageSearch ? '이미지검색은 시간이 오래 걸려 타임아웃될 수 있습니다. 기간을 좁혀 다시 시도해 주세요.' : undefined,
+            message: execReply?.error || '문서등록대장 상세검색을 실행하지 못했습니다.',
+            hint: '온나라 문서등록대장 화면에 "상세검색" 버튼이 표시되어 있는지 확인해 주세요.',
           },
         };
       }
 
-      const extracted = await sendToFrame(workTabId, ledgerFrameId, {
-        type: 'EXTRACT',
-        budgetTokens: LOCATE_BUDGET_TOKENS,
-        purpose: 'page',
-        control: taskControl,
-      });
-      if (extracted.type !== 'EXTRACTED' || !extracted.payload.structuredData) {
-        stableSince = 0;
-        continue;
+      lastEffectiveDateRange = execReply.effectiveDateRange;
+      for (const item of execReply.unsupported) warningsSet.add(item);
+      if (execReply.missing.length) {
+        warningsSet.add(`일부 항목은 현재 온나라 화면에서 찾지 못해 제외되었습니다: ${execReply.missing.join(', ')}`);
       }
 
-      const list = extracted.payload.structuredData;
-      const fp = JSON.stringify(list.rows.slice(0, 10));
-      if (fp !== execReply.previousFingerprint) changedFingerprint = true;
-
-      const now = Date.now();
-      if (fp !== lastFingerprint) {
-        lastFingerprint = fp;
-        stableSince = now;
+      // 4. MAIN world에서 날짜(datepicker·hidden) 최종 동기화 + 검색 버튼 클릭 + 네트워크 감시
+      const clickedAt = Date.now();
+      let clickedDesc = execReply.buttonDescription || '';
+      try {
+        const [clickRes] = await frameTimeout(chrome.scripting.executeScript({
+          target: { tabId: targetTabId, frameIds: [execFrameId] },
+          world: 'MAIN',
+          func: clickMarkedSearchButton,
+          args: [SEARCH_SUBMIT_MARK, SEARCH_INPUT_MARK, SEARCH_DATE_FROM_MARK, SEARCH_DATE_TO_MARK],
+        }), taskControl);
+        const outcome = clickRes?.result as { clicked?: boolean; desc?: string; actualFrom?: string; actualTo?: string } | undefined;
+        if (outcome?.desc) clickedDesc = outcome.desc;
+        if (outcome?.actualFrom || outcome?.actualTo) {
+          lastEffectiveDateRange = {
+            ...(outcome.actualFrom ? { from: outcome.actualFrom } : lastEffectiveDateRange?.from ? { from: lastEffectiveDateRange.from } : {}),
+            ...(outcome.actualTo ? { to: outcome.actualTo } : lastEffectiveDateRange?.to ? { to: lastEffectiveDateRange.to } : {}),
+            isDefault: Boolean(lastEffectiveDateRange?.isDefault),
+          };
+        }
+        if (!outcome?.clicked) {
+          if (passIdx > 0 && combinedRows.length > 0) break;
+          return {
+            type: 'ERROR',
+            error: {
+              code: 'UNKNOWN',
+              message: '상세검색 조건을 채웠으나 검색 버튼을 누르지 못했습니다.',
+              hint: '온나라 화면에서 검색 버튼(돋보기)이 보이는지 확인해 주세요.',
+            },
+          };
+        }
+      } catch (error) {
+        const appError = accessError(error);
+        if (appError.code === 'HOST_PERMISSION_REQUIRED') return { type: 'ERROR', error: appError };
+        // 버튼 클릭 직후 프레임이 즉시 리로드되어 executeScript가 끊긴 경우는 정상 제출로 간주한다.
       }
-      latestList = list;
 
-      const elapsed = now - waitStarted;
-      const settledFor = now - stableSince;
-      if (changedFingerprint && settledFor >= SEARCH_SETTLE_MS) break;
-      if (!changedFingerprint && elapsed >= SEARCH_MIN_WAIT_SAME_LIST_MS && settledFor >= SEARCH_SETTLE_MS) break;
-    }
+      // 5. 검색 결과 갱신 대기 + 온나라 경고/타임아웃 alert 감지 + 실제 조회 발생 여부 검증
+      const waitLimit = pass.criteria.imageSearch ? SEARCH_IMAGE_WAIT_MS : SEARCH_RESULT_WAIT_MS;
+      const waitStarted = Date.now();
+      const waitDeadline = Math.min(taskControl.deadline - 1500, waitStarted + waitLimit);
+      let latestList: StructuredDocumentList | null = null;
+      let changedFingerprint = false;
+      let seenNet = false;
+      let netDone = false;
+      let reloaded = false;
+      let lastFingerprint = '';
+      let stableSince = 0;
 
-    if (!latestList) {
-      return {
-        type: 'ERROR',
-        error: {
-          code: 'TIMEOUT',
-          message: '검색 결과 목록을 제한 시간 안에 읽지 못했습니다.',
-          hint: '온나라 응답이 느리거나 세션이 만료되었을 수 있습니다. 온나라 화면을 새로 고친 뒤 다시 시도해 주세요.',
-        },
-      };
-    }
+      while (Date.now() < waitDeadline) {
+        assertCurrent(taskControl, '', cancelled.has(control.id));
+        await delay(350);
 
-    // 5. 검색 결과 1페이지 위치 캡처 + 다중 페이지 수집
-    const locatedResult = await sendToFrame(workTabId, ledgerFrameId, {
-      type: 'LOCATE_INBOX',
-      control: taskControl,
-    });
-    const pageLocations: Record<number, DocumentListLocation> = {};
-    const rows: SearchResultRow[] = [];
-    let totalCount: number | null = null;
-    let hasMore = false;
+        const dialog = await checkDialogMessage(targetTabId, execFrameId, taskControl);
+        if (dialog) {
+          if (passIdx > 0 && combinedRows.length > 0) {
+            warningsSet.add(`${pass.label ?? '일부 구간'} 조회 알림: ${dialog.trim()}`);
+            latestList = null;
+            break;
+          }
+          return {
+            type: 'ERROR',
+            error: {
+              code: 'UNKNOWN',
+              message: `온나라 검색 오류: ${dialog.trim()}`,
+              hint: pass.criteria.imageSearch ? '이미지검색은 시간이 오래 걸려 타임아웃될 수 있습니다. 기간을 좁혀 다시 시도해 주세요.' : undefined,
+            },
+          };
+        }
 
-    const firstRows = toSearchResultRows(latestList.rows, 1, 0);
-    rows.push(...firstRows.slice(0, maxRows));
-    if (firstRows.length > maxRows) hasMore = true;
-
-    if (locatedResult.type === 'INBOX_LOCATED') {
-      pageLocations[1] = locatedResult.location;
-
-      // 2페이지 이상이 있으면 검색 결과가 적용된 위치 기반으로 추가 페이지를 수집한다.
-      if (rows.length < maxRows && latestList.rows.length > 0) {
+        if (committedSince(targetTabId, clickedAt)) reloaded = true;
         try {
-          const firstProbe = await sendToFrame(workTabId, 0, {
-            type: 'FETCH_INBOX_PAGE',
-            location: locatedResult.location,
-            control: taskControl,
-          });
-          let nextLocation: DocumentListLocation | null = null;
-          if (firstProbe.type === 'INBOX_PAGE') {
-            if (typeof firstProbe.total === 'number') totalCount = firstProbe.total;
-            nextLocation = firstProbe.next;
+          const [netRes] = await frameTimeout(chrome.scripting.executeScript({
+            target: { tabId: targetTabId, frameIds: [execFrameId] },
+            world: 'MAIN',
+            func: readSearchNetState,
+          }), taskControl);
+          const net = netRes?.result as SearchNetState | null | undefined;
+          if (net === null) {
+            reloaded = true;
+          } else if (net) {
+            if (net.started > 0 || net.submitted) seenNet = true;
+            if (net.submitted) reloaded = true;
+            if (net.started > 0 && net.finished >= net.started) netDone = true;
           }
-          let pageNum = 2;
-          const seenPages = new Set<string>([JSON.stringify(latestList.rows)]);
-          while (nextLocation && pageNum <= SEARCH_MAX_PAGES && rows.length < maxRows && Date.now() < taskControl.deadline - 1500) {
-            assertCurrent(taskControl, '', cancelled.has(control.id));
-            const nextPage = await sendToFrame(workTabId, 0, {
-              type: 'FETCH_INBOX_PAGE',
-              location: nextLocation,
-              control: taskControl,
-            });
-            if (nextPage.type !== 'INBOX_PAGE') break;
-            if (typeof nextPage.total === 'number') totalCount = nextPage.total;
-            const pageFp = JSON.stringify(nextPage.list.rows);
-            if (!nextPage.list.rows.length || seenPages.has(pageFp)) break;
-            seenPages.add(pageFp);
-            pageLocations[pageNum] = nextLocation;
-            const converted = toSearchResultRows(nextPage.list.rows, pageNum, rows.length);
-            for (const row of converted) {
-              if (rows.length >= maxRows) {
-                hasMore = true;
-                break;
-              }
-              rows.push(row);
-            }
-            nextLocation = nextPage.next;
-            pageNum++;
-          }
-          if (nextLocation && rows.length >= maxRows) hasMore = true;
-          if (nextLocation && pageNum > SEARCH_MAX_PAGES) hasMore = true;
         } catch {
-          // 1페이지 결과는 이미 확보되었으므로 추가 페이지 수집 실패는 무시하고 1페이지만 반환한다.
+          reloaded = true;
+        }
+
+        const extracted = await sendToFrame(targetTabId, ledgerFrameId, {
+          type: 'EXTRACT',
+          budgetTokens: LOCATE_BUDGET_TOKENS,
+          purpose: 'page',
+          control: taskControl,
+        });
+        if (extracted.type !== 'EXTRACTED' || !extracted.payload.structuredData) {
+          stableSince = 0;
+          continue;
+        }
+
+        const list = extracted.payload.structuredData;
+        const fp = JSON.stringify(list.rows.slice(0, 10));
+        if (fp !== execReply.previousFingerprint) changedFingerprint = true;
+
+        const now = Date.now();
+        if (fp !== lastFingerprint) {
+          lastFingerprint = fp;
+          stableSince = now;
+        }
+        latestList = list;
+
+        const elapsed = now - waitStarted;
+        const settledFor = now - stableSince;
+        if (changedFingerprint && settledFor >= SEARCH_SETTLE_MS) break;
+        if ((reloaded || netDone) && elapsed >= 1200 && settledFor >= 700) break;
+        if (!changedFingerprint && !reloaded && !seenNet && elapsed >= SEARCH_NO_TRIGGER_LIMIT_MS) {
+          if (passIdx > 0 && combinedRows.length > 0) {
+            warningsSet.add(`${pass.label ?? '일부 구간'} 조회가 트리거되지 않아 중단했습니다.`);
+            latestList = null;
+            break;
+          }
+          return {
+            type: 'ERROR',
+            error: {
+              code: 'UNKNOWN',
+              message: '상세검색 조건을 입력했으나 온나라 검색 조회가 실행되지 않았습니다.',
+              hint: `누른 요소: ${clickedDesc || '확인 불가'}. 온나라 화면에 입력된 조건을 확인하신 뒤 검색 버튼(돋보기)을 직접 눌러 확인해 주세요.`,
+            },
+          };
         }
       }
+
+      if (!latestList) {
+        if (passIdx > 0 && combinedRows.length > 0) continue;
+        return {
+          type: 'ERROR',
+          error: {
+            code: 'TIMEOUT',
+            message: '검색 결과 목록을 제한 시간 안에 읽지 못했습니다.',
+            hint: '온나라 응답이 느리거나 세션이 만료되었을 수 있습니다. 온나라 화면을 새로 고친 뒤 다시 시도해 주세요.',
+          },
+        };
+      }
+
+      if (latestList.listName) finalListName = latestList.listName;
+
+      // 6. 이 구간의 1페이지 위치 캡처 + 다중 페이지 수집 (1페이지 일치 검증 포함)
+      const locatedResult = await sendToFrame(targetTabId, ledgerFrameId, {
+        type: 'LOCATE_INBOX',
+        control: taskControl,
+      });
+
+      const passFirstSlot = nextPageSlot++;
+      let passTotal: number | null = null;
+      let passAdded = 0;
+
+      const pushRows = (rawRows: StructuredDocumentList['rows'], pageSlot: number): boolean => {
+        const converted = toSearchResultRows(rawRows, pageSlot, combinedRows.length);
+        for (const row of converted) {
+          if (seenRowIds.has(row.id)) continue;
+          if (combinedRows.length >= maxRows) {
+            combinedTruncated = true;
+            return false;
+          }
+          seenRowIds.add(row.id);
+          combinedRows.push(row);
+          passAdded++;
+        }
+        return true;
+      };
+
+      const canContinue = pushRows(latestList.rows, passFirstSlot);
+
+      if (locatedResult.type === 'INBOX_LOCATED') {
+        combinedPageLocations[passFirstSlot] = locatedResult.location;
+
+        if (canContinue && combinedRows.length < maxRows && latestList.rows.length > 0) {
+          try {
+            const firstProbe = await sendToFrame(targetTabId, 0, {
+              type: 'FETCH_INBOX_PAGE',
+              location: locatedResult.location,
+              control: taskControl,
+            });
+            const domFirstTitle = latestList.rows[0]?.title ?? '';
+            const probeFirstTitle = firstProbe.type === 'INBOX_PAGE' ? (firstProbe.list.rows[0]?.title ?? '') : '';
+            const probeMatchesDom = Boolean(domFirstTitle && probeFirstTitle && sameDocumentTitle(domFirstTitle, probeFirstTitle));
+
+            let nextLocation: DocumentListLocation | null = null;
+            if (firstProbe.type === 'INBOX_PAGE' && probeMatchesDom) {
+              if (typeof firstProbe.total === 'number') passTotal = firstProbe.total;
+              nextLocation = firstProbe.next;
+            }
+            let pageNum = 2;
+            const seenPages = new Set<string>([JSON.stringify(latestList.rows)]);
+            while (nextLocation && pageNum <= SEARCH_MAX_PAGES && combinedRows.length < maxRows && Date.now() < taskControl.deadline - 1500) {
+              assertCurrent(taskControl, '', cancelled.has(control.id));
+              const nextPage = await sendToFrame(targetTabId, 0, {
+                type: 'FETCH_INBOX_PAGE',
+                location: nextLocation,
+                control: taskControl,
+              });
+              if (nextPage.type !== 'INBOX_PAGE') break;
+              if (typeof nextPage.total === 'number') passTotal = nextPage.total;
+              const pageFp = JSON.stringify(nextPage.list.rows);
+              if (!nextPage.list.rows.length || seenPages.has(pageFp)) break;
+              seenPages.add(pageFp);
+              const pageSlot = nextPageSlot++;
+              combinedPageLocations[pageSlot] = nextLocation;
+              if (!pushRows(nextPage.list.rows, pageSlot)) break;
+              nextLocation = nextPage.next;
+              pageNum++;
+            }
+            if (nextLocation && (combinedRows.length >= maxRows || pageNum > SEARCH_MAX_PAGES)) {
+              combinedTruncated = true;
+            }
+          } catch {
+            // 1페이지 결과는 이미 확보되었으므로 추가 페이지 수집 실패는 무시한다.
+          }
+        }
+      }
+
+      combinedTotal += Math.max(passTotal ?? passAdded, passAdded);
     }
 
-    const warnings: string[] = [
-      ...execReply.unsupported,
-      ...(execReply.missing.length ? [`일부 항목은 현재 온나라 화면에서 찾지 못해 제외되었습니다: ${execReply.missing.join(', ')}`] : []),
-    ];
+    const effectiveCriteria: AdvancedSearchCriteria = chunks.length
+      ? { ...criteria, dateFrom: chunks.at(-1)!.from, dateTo: chunks[0]!.to }
+      : criteria;
+    const appliedLabels = formatAppliedCriteriaLabels(effectiveCriteria, lastEffectiveDateRange);
+    if (searchPasses.length > 1) {
+      appliedLabels.push(`${searchPasses.length}개 연도 분할 조회`);
+    }
 
+    const warnings = [...warningsSet];
     const result: DocumentSearchResult = {
       query,
-      criteria,
-      appliedLabels: formatAppliedCriteriaLabels(criteria, execReply.effectiveDateRange),
+      criteria: effectiveCriteria,
+      appliedLabels,
       ...(warnings.length ? { warnings } : {}),
-      listName: latestList.listName || listName,
-      totalCount: Math.max(totalCount ?? rows.length, rows.length),
-      truncated: hasMore || (totalCount !== null && totalCount > rows.length),
-      rows,
-      pageLocations,
-      originUrl: sourceTab.url ?? ledgerLocation?.url ?? pageLocations[1]?.url ?? '',
+      listName: finalListName,
+      totalCount: Math.max(combinedTotal, combinedRows.length),
+      truncated: combinedTruncated || combinedTotal > combinedRows.length,
+      rows: combinedRows,
+      pageLocations: combinedPageLocations,
+      originUrl: sourceTab.url ?? ledgerLocation?.url ?? combinedPageLocations[1]?.url ?? '',
       searchedAt: Date.now(),
     };
 
@@ -3805,11 +3954,6 @@ export async function searchDocumentLedger(
         message: error instanceof Error ? error.message : String(error),
       },
     };
-  } finally {
-    if (workTabId !== undefined) {
-      await chrome.tabs.remove(workTabId).catch(() => undefined);
-      forgetWorkTab(workTabId);
-    }
   }
 }
 

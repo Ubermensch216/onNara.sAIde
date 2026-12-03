@@ -3,6 +3,7 @@ import {
   formatAppliedCriteriaLabels,
   parseSearchCriteriaFromRules,
   readSearchCriteria,
+  splitDateRangeByYear,
 } from './search-intent';
 
 /** 2026-12-03 (목) — 첨부 온나라 화면 기준일 */
@@ -105,5 +106,27 @@ describe('formatAppliedCriteriaLabels', () => {
     expect(labels).toContain('제목: 휴직');
     expect(labels).toContain('상태: 접수');
     expect(labels).toContain('보고일자(기본): 2026.11.03 ~ 2026.12.03');
+  });
+});
+
+describe('splitDateRangeByYear (온나라 1년 제한 대응)', () => {
+  it('올해 전체(2026-01-01~2026-12-31)는 미래 종료일을 오늘(2026-12-03)로 클램핑해 1건으로 반환한다', () => {
+    const res = splitDateRangeByYear('2026-01-01', '2026-12-31', BASE);
+    expect(res.truncatedChunks).toBe(false);
+    expect(res.chunks).toEqual([{ from: '2026-01-01', to: '2026-12-03', label: '2026년' }]);
+  });
+
+  it('다중 연도(2020-01-01~2026-12-31)는 최신 연도부터 역순으로 7개 1년 이하 청크로 분할한다', () => {
+    const res = splitDateRangeByYear('2020-01-01', '2026-12-31', BASE);
+    expect(res.truncatedChunks).toBe(false);
+    expect(res.chunks).toEqual([
+      { from: '2026-01-01', to: '2026-12-03', label: '2026년' },
+      { from: '2025-01-01', to: '2025-12-31', label: '2025년' },
+      { from: '2024-01-01', to: '2024-12-31', label: '2024년' },
+      { from: '2023-01-01', to: '2023-12-31', label: '2023년' },
+      { from: '2022-01-01', to: '2022-12-31', label: '2022년' },
+      { from: '2021-01-01', to: '2021-12-31', label: '2021년' },
+      { from: '2020-01-01', to: '2020-12-31', label: '2020년' },
+    ]);
   });
 });

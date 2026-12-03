@@ -250,6 +250,9 @@ export function buildSearchIntentPrompt(now: Date = new Date()): string {
     '',
     'User: "환경법령 위반사례"',
     '→ {"title":"환경법령 위반사례"}',
+    '',
+    'User: "2020년부터 2026년까지 인사발령&승진"',
+    '→ {"title":"인사발령 & 승진","dateFrom":"2020-01-01","dateTo":"2026-12-31"}',
   ].join('\n');
 }
 
@@ -662,4 +665,83 @@ export function formatAppliedCriteriaLabels(
   }
 
   return labels;
+}
+
+/* ── 온나라 1년 조회 제한 대응: 다중 연도 구간 분할기 ─────── */
+
+export interface DateChunk {
+  from: string;
+  to: string;
+  label: string;
+}
+
+function parseIsoParts(value: string): [number, number, number] | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function daysBetweenIso(from: string, to: string): number {
+  const a = parseIsoParts(from);
+  const b = parseIsoParts(to);
+  if (!a || !b) return 0;
+  const msA = Date.UTC(a[0], a[1] - 1, a[2]);
+  const msB = Date.UTC(b[0], b[1] - 1, b[2]);
+  return Math.round((msB - msA) / 86_400_000);
+}
+
+/**
+ * 온나라 문서등록대장의 1회 조회 기간 제한(최대 1년)에 맞춰 날짜 범위를 분할한다.
+ *
+ * ★ 1) 종료일이 오늘보다 미래이면(예: 2026-12-03에 '2026년' → 2026-12-31) 오늘로 클램핑한다.
+ *      일부 온나라 판본은 미래 종료일을 거부하거나 이전 연도로 오보정한다.
+ * ★ 2) 1년(365일) 이하 구간은 그대로 1건으로 반환한다.
+ * ★ 3) 1년 초과 구간은 최신 연도부터 역순으로 연도별 1년 이하 청크로 분할한다(최대 maxChunks개).
+ */
+export function splitDateRangeByYear(
+  dateFrom: string | undefined,
+  dateTo: string | undefined,
+  now: Date = new Date(),
+  maxChunks = 10,
+): { chunks: DateChunk[]; truncatedChunks: boolean } {
+  if (!dateFrom && !dateTo) return { chunks: [], truncatedChunks: false };
+
+  const todayISO = iso(now);
+  let start = dateFrom || dateTo!;
+  let end = dateTo || todayISO;
+  if (start > end) [start, end] = [end, start];
+
+  // 시작일이 오늘 이전/당일이고 종료일이 미래이면 오늘로 클램핑한다.
+  if (start <= todayISO && end > todayISO) {
+    end = todayISO;
+  }
+
+  // 1년(365일) 이내 단일 구간이면 분할하지 않는다.
+  if (daysBetweenIso(start, end) <= 365) {
+    const startYear = start.slice(0, 4);
+    const endYear = end.slice(0, 4);
+    const label = startYear === endYear ? `${startYear}년` : `${start}~${end}`;
+    return { chunks: [{ from: start, to: end, label }], truncatedChunks: false };
+  }
+
+  const startParts = parseIsoParts(start);
+  const endParts = parseIsoParts(end);
+  if (!startParts || !endParts) {
+    return { chunks: [{ from: start, to: end, label: `${start}~${end}` }], truncatedChunks: false };
+  }
+
+  // 최신 연도부터 역순으로 연도 단위 슬라이스 생성 (각 구간 <= 365일 보장)
+  const all: DateChunk[] = [];
+  for (let y = endParts[0]; y >= startParts[0]; y--) {
+    const chunkFrom = y === startParts[0] ? start : `${y}-01-01`;
+    const chunkTo = y === endParts[0] ? end : `${y}-12-31`;
+    if (chunkFrom <= chunkTo) {
+      all.push({ from: chunkFrom, to: chunkTo, label: `${y}년` });
+    }
+  }
+
+  if (all.length > maxChunks) {
+    return { chunks: all.slice(0, maxChunks), truncatedChunks: true };
+  }
+  return { chunks: all, truncatedChunks: false };
 }
