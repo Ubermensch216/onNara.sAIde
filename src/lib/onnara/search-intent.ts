@@ -213,7 +213,7 @@ export function buildSearchIntentPrompt(now: Date = new Date()): string {
     'Output STRICTLY a single JSON object containing ONLY the fields explicitly requested by the user. Omit unspecified fields.',
     '',
     'Fields:',
-    '- title: string (words to search in document title; join multiple AND keywords with " & " as required by On-Nara)',
+    '- title: string (words to search in document title ONLY; join multiple AND keywords with " & " as required by On-Nara. OMIT if the user only filters by sender, routeUserName, documentNumber, prodRegNumber, taskCard, keyword, dates, or checkboxes)',
     '- keyword: string (only when user explicitly mentions "키워드")',
     '- documentNumber: string (문서번호)',
     '- routeUserRole: string (optional role like "전체", "보고자", "기안자", "검토자", "협조자", "결재자")',
@@ -235,10 +235,20 @@ export function buildSearchIntentPrompt(now: Date = new Date()): string {
     '',
     'CRITICAL RULES:',
     '- If the user does NOT mention any date/period, DO NOT output dateFrom or dateTo.',
-    '- Do NOT put general search phrases like "찾아줘", "검색해줘", "공문", "문서" into title.',
+    '- NEVER copy or duplicate sender, routeUserName, documentNumber, prodRegNumber, taskCard, or keyword into title. Only output title when the user explicitly requests title search ("제목") or gives a separate subject/topic keyword.',
+    '- Do NOT put general search phrases or discourse fillers like "이 중에서", "그 중에서", "찾아줘", "검색해줘", "공문", "문서", "것만" into title.',
     '- Preserve exact Korean department/person names without particles (조사 제거: "인사과에서" -> "인사과").',
     '',
     'Examples:',
+    'User: "이 중에서 수발신자가 상수도인것만 찾아줘."',
+    '→ {"sender":"상수도"}',
+    '',
+    'User: "보고자가 박경범인 문서 찾아줘"',
+    '→ {"routeUserRole":"보고자","routeUserName":"박경범"}',
+    '',
+    'User: "문서번호가 감사담당관-1234인 공문"',
+    '→ {"documentNumber":"감사담당관-1234"}',
+    '',
     'User: "지난달 부산광역시 인사과에서 온 휴직 관련 접수문서 찾아줘"',
     `→ {"title":"휴직","sender":"부산광역시 인사과","dateFrom":"${prevFrom}","dateTo":"${prevTo}","docDirections":["접수문서"]}`,
     '',
@@ -511,35 +521,28 @@ function extractExplicitOptions(prompt: string): {
   return { partial, stripped: text.replace(/\s+/g, ' ').trim() };
 }
 
+const NEGATED_OR_EMPTY_FIELD_VALUE_RE = /^(?:아니라|아닌|말고|말구|빼고|제외|없이|없는|없음|전체|모두|아무거나)(?:\s|$)/;
+
 /**
- * 키:값 형식(`제목:휴직`, `수발신자:인사과`, `보고자:박경범` 등)과 규칙 옵션을 파싱한다.
- * Ollama가 꺼져 있을 때의 오프라인 폴백 파서로 사용한다.
+ * 명시적 키:값(`수발신자:상수도`)과 자연어 필드 지정(`수발신자가 상수도인것만`, `보고자가 박경범인`)을 추출한다.
  */
-export function parseSearchCriteriaFromRules(
-  prompt: string,
-  now: Date = new Date(),
-): AdvancedSearchCriteria {
-  const raw = String(prompt || '').replace(/\s+/g, ' ').trim();
-  if (!raw) return {};
+function extractExplicitNamedFields(input: string): {
+  fields: AdvancedSearchCriteria;
+  rest: string;
+} {
+  let rest = input.replace(/\s+/g, ' ').trim();
+  const fields: AdvancedSearchCriteria = {};
 
-  const { partial, stripped } = extractExplicitOptions(raw);
-  const criteria: AdvancedSearchCriteria = { ...partial };
-
-  const dateRange = extractDateRange(raw, now);
-  if (dateRange) {
-    criteria.dateFrom = dateRange.from;
-    criteria.dateTo = dateRange.to;
-  }
-
-  let rest = stripped;
-  const pullField = (pattern: RegExp): string | undefined => {
+  const pullField = (pattern: RegExp, rejectValue?: RegExp): string | undefined => {
     const match = pattern.exec(rest);
     if (!match?.[1]) return undefined;
+    const cleaned = match[1].trim().replace(/^['"「『]+|['"」』]+$/g, '').trim();
+    if (!cleaned || rejectValue?.test(cleaned)) return undefined;
     rest = `${rest.slice(0, match.index)} ${rest.slice(match.index + match[0].length)}`.replace(/\s+/g, ' ').trim();
-    return match[1].trim().replace(/^['"「『]+|['"」』]+$/g, '');
+    return cleaned;
   };
 
-  // 명시적 라벨:값 형태 (콤마·줄바꿈·다음 라벨 전까지)
+  // 1. 명시적 라벨:값 형태 (콤마·줄바꿈·다음 라벨 전까지)
   const NEXT_LABEL = '(?=\\s+(?:제목|키워드|문서번호|생산등록번호|수\\(?발\\)?신자|수신자|발신자|보고자|기안자|검토자|협조자|결재자|단위과제카드|단위과제|상태|기간|보고일자)\\s*[:=]|\\s*,|$)';
   const kvPatterns: Array<{ key: keyof AdvancedSearchCriteria; regex: RegExp; role?: string }> = [
     { key: 'title', regex: new RegExp(`제목\\s*[:=]\\s*(.+?)${NEXT_LABEL}`) },
@@ -559,11 +562,65 @@ export function parseSearchCriteriaFromRules(
     const val = pullField(item.regex);
     if (!val) continue;
     if (item.key === 'routeUserName') {
-      criteria.routeUserName = val;
-      if (item.role) criteria.routeUserRole = item.role;
+      fields.routeUserName = val;
+      if (item.role) fields.routeUserRole = item.role;
     } else {
-      (criteria as Record<string, unknown>)[item.key] = val;
+      (fields as Record<string, unknown>)[item.key] = val;
     }
+  }
+
+  // 2. 자연어 필드 지정 (`수발신자가 상수도인것만`, `보고자가 박경범인 문서`, `문서번호에 1234 들어간` 등)
+  const NL_NEXT_FIELD = '(?:제목|키워드|문서번호|생산등록번호|수\\(?발\\)?신자|수신자|발신자|보고자|기안자|검토자|협조자|결재자|단위과제카드|단위과제|상태|기간|보고일자)(?:\\s*[:=]|(?:가|이|는|은|에|에서|으로|로)?\\s)';
+  const NL_END = `(?:\\s*(?:인\\s*(?:것|거|문서|공문서?|자료)(?:만|들|도)?|인(?=\\s|$|[.,!?])|이면서(?=\\s|$|[.,!?])|이고(?=\\s|$|[.,!?])|이며(?=\\s|$|[.,!?])|면서(?=\\s|$|[.,!?])|(?:이|가|을|를)?\\s*(?:포함(?:된|되어|돼|하는)?|들어간|들어가(?:는|고)?|해당(?:하는|되는)?)(?=\\s|$|[.,!?]))|만(?=\\s|$|[.,!?])|(?=\\s*,|\\s+${NL_NEXT_FIELD}|\\s+(?:공문서?|문서|관련|찾아|검색|조회|보여|알려)|[.,!?]|$))`;
+
+  const nlPatterns: Array<{ key: keyof AdvancedSearchCriteria; regex: RegExp; role?: string }> = [
+    { key: 'sender', regex: new RegExp(`(?:수\\(?발\\)?신자|수신자|발신자)(?:가|이|는|은|에|에서|으로|로)?\\s+(.+?)${NL_END}`) },
+    { key: 'prodRegNumber', regex: new RegExp(`생산등록번호(?:가|이|는|은|에)?\\s+(.+?)${NL_END}`) },
+    { key: 'documentNumber', regex: new RegExp(`문서번호(?:가|이|는|은|에)?\\s+(.+?)${NL_END}`) },
+    { key: 'taskCard', regex: new RegExp(`(?:단위과제카드|단위과제)(?:가|이|는|은|에)?\\s+(.+?)${NL_END}`) },
+    { key: 'keyword', regex: new RegExp(`키워드(?:가|이|는|은|에)?\\s+(.+?)${NL_END}`) },
+    { key: 'routeUserName', regex: new RegExp(`보고자(?:가|이|는|은|에)?\\s+(.+?)${NL_END}`), role: '보고자' },
+    { key: 'routeUserName', regex: new RegExp(`기안자(?:가|이|는|은|에)?\\s+(.+?)${NL_END}`), role: '기안자' },
+    { key: 'routeUserName', regex: new RegExp(`검토자(?:가|이|는|은|에)?\\s+(.+?)${NL_END}`), role: '검토자' },
+    { key: 'routeUserName', regex: new RegExp(`협조자(?:가|이|는|은|에)?\\s+(.+?)${NL_END}`), role: '협조자' },
+    { key: 'routeUserName', regex: new RegExp(`결재자(?:가|이|는|은|에)?\\s+(.+?)${NL_END}`), role: '결재자' },
+    { key: 'title', regex: new RegExp(`제목(?:이|은|에)?\\s+(.+?)${NL_END}`) },
+  ];
+
+  for (const item of nlPatterns) {
+    if (fields[item.key]) continue;
+    const val = pullField(item.regex, NEGATED_OR_EMPTY_FIELD_VALUE_RE);
+    if (!val) continue;
+    if (item.key === 'routeUserName') {
+      fields.routeUserName = val;
+      if (item.role) fields.routeUserRole = item.role;
+    } else {
+      (fields as Record<string, unknown>)[item.key] = val;
+    }
+  }
+
+  return { fields, rest };
+}
+
+/**
+ * 키:값 형식(`제목:휴직`, `수발신자:인사과`, `보고자:박경범` 등)과 자연어 필드·규칙 옵션을 파싱한다.
+ * Ollama가 꺼져 있을 때의 오프라인 폴백 파서로 사용한다.
+ */
+export function parseSearchCriteriaFromRules(
+  prompt: string,
+  now: Date = new Date(),
+): AdvancedSearchCriteria {
+  const raw = String(prompt || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return {};
+
+  const { partial, stripped } = extractExplicitOptions(raw);
+  const { fields, rest } = extractExplicitNamedFields(stripped);
+  const criteria: AdvancedSearchCriteria = { ...partial, ...fields };
+
+  const dateRange = extractDateRange(raw, now);
+  if (dateRange) {
+    criteria.dateFrom = dateRange.from;
+    criteria.dateTo = dateRange.to;
   }
 
   // 날짜·명령 꼬리 문구를 떼어 내고 남은 글자가 있으면 제목으로 쓴다(아직 제목/키워드가 없을 때).
@@ -572,7 +629,9 @@ export function parseSearchCriteriaFromRules(
       .replace(/\d{4}[.\-/]\s*\d{1,2}[.\-/]\s*\d{1,2}(?:\s*(?:부터|에서|~|-)\s*\d{4}[.\-/]\s*\d{1,2}[.\-/]\s*\d{1,2})?/g, ' ')
       .replace(/(?:최근|지난)\s*\d+\s*(?:일|주일?|개월|달|년)/g, ' ')
       .replace(/(?:오늘|금일|어제|전일|그저께|그제|이번\s*주|금주|지난\s*주|저번\s*주|전주|이번\s*달|이달|금월|지난\s*달|저번\s*달|전월|올해|금년|작년|지난해|전년|\d{4}\s*년(?:도)?|\d{1,2}\s*월(?:\s*\d{1,2}\s*일)?(?:\s*(?:부터|에서|~|-)\s*(?:\d{4}\s*년\s*)?\d{1,2}\s*월)?)/g, ' ')
-      .replace(/(?:문서등록대장|상세검색|공문서?|문서|관련|에서|으로|로|의|를|을|이|가|은|는|찾아\s*줘|찾아\s*주세요|검색\s*해\s*줘|검색\s*해\s*주세요|조회\s*해\s*줘|보여\s*줘|알려\s*줘|찾기|검색|조회)/g, ' ')
+      .replace(/제목(?:은|이|을)?\s*(?:말고|말구|아니라|빼고|제외|없이)/g, ' ')
+      .replace(/(?:(?:이|그)\s*중(?:에서)?|중에서|여기(?:서|에서)|인\s*(?:것|거)(?:만|들)?|것만|문서등록대장|상세검색|공문서?|문서|관련|에서|으로|로|의|를|을|이|가|은|는|찾아\s*줘|찾아\s*주세요|검색\s*해\s*줘|검색\s*해\s*주세요|조회\s*해\s*줘|보여\s*줘|알려\s*줘|찾기|검색|조회)/g, ' ')
+      .replace(/[.,!?]+(?=\s|$)/g, ' ')
       .replace(/[,\s]+/g, ' ')
       .trim();
     if (cleaned.length >= 2) {
@@ -583,8 +642,73 @@ export function parseSearchCriteriaFromRules(
   return normalizeCriteria(criteria);
 }
 
+const STANDALONE_TITLE_FILLER_RE = /^(?:이\s*중에서|그\s*중에서|이\s*중|그\s*중|중에서|여기(?:서|에서)|수\(?발\)?신자|수신자|발신자|보고자|기안자|검토자|협조자|결재자|문서번호|생산등록번호|단위과제(?:카드)?|키워드|공문서?|문서|관련|인\s*(?:것|거)(?:만|들)?|것만|찾아\s*줘|찾아\s*주세요|검색\s*해\s*줘|검색\s*해\s*주세요|조회\s*해\s*줘|보여\s*줘|알려\s*줘|[.,!?\s])+$/;
+const TITLE_WRAPPER_NOISE_RE = /^(?:이\s*중에서|그\s*중에서|이\s*중|그\s*중|중에서|여기(?:서|에서)|수\(?발\)?신자|수신자|발신자|보고자|기안자|검토자|협조자|결재자|문서번호|생산등록번호|단위과제(?:카드)?|키워드|공문서?|문서|관련|에서\s*온|에서|으로|로|이|가|은|는|을|를|의|에|인\s*(?:것|거|문서|공문서?|자료)?(?:만|들|도)?|인|것만|것|만|찾아\s*줘|찾아\s*주세요|검색\s*해\s*줘|검색\s*해\s*주세요|조회\s*해\s*줘|보여\s*줘|알려\s*줘|포함(?:된)?|들어간|[.,!?\s])+$/;
+
+function compactForCompare(value: string): string {
+  return value.replace(/\s+/g, '').toLowerCase();
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  if (!needle) return 0;
+  let count = 0;
+  let pos = 0;
+  while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+    count++;
+    pos += needle.length;
+  }
+  return count;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isTitleTermDuplicateOfOtherFields(
+  term: string,
+  otherTextFields: string[],
+  prompt: string,
+): boolean {
+  const promptCompact = compactForCompare(prompt);
+  const termCompact = compactForCompare(term);
+  if (!termCompact) return true;
+
+  for (const other of otherTextFields) {
+    const otherCompact = compactForCompare(other);
+    if (!otherCompact) continue;
+
+    // 1) 제목이 다른 필드 값과 동일하거나 그 부분 문자열이고, 원문에 1번 이하만 등장한 경우
+    if (otherCompact.includes(termCompact) && countOccurrences(promptCompact, termCompact) <= 1) {
+      return true;
+    }
+
+    // 2) 공백으로 나뉜 제목의 모든 토큰이 다른 필드 안에 포함되고 각 토큰이 원문에 1번 이하만 등장한 경우
+    const termTokens = term.split(/\s+/).map(compactForCompare).filter(Boolean);
+    if (
+      termTokens.length >= 2
+      && termTokens.every(tok => otherCompact.includes(tok) && countOccurrences(promptCompact, tok) <= 1)
+    ) {
+      return true;
+    }
+
+    // 3) 제목이 다른 필드 값을 감싸고 나머지 글자가 조사·라벨·검색 꼬리뿐인 경우
+    if (termCompact.includes(otherCompact) && countOccurrences(promptCompact, otherCompact) <= 1) {
+      const flexibleOther = new RegExp(
+        other.trim().split(/\s+/).map(escapeRegExp).join('\\s*'),
+        'i',
+      );
+      const remainder = term.replace(flexibleOther, ' ').trim();
+      if (!remainder || TITLE_WRAPPER_NOISE_RE.test(remainder)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 /**
- * 모델이 뽑은 조건에 코드가 확실히 아는 날짜 범위·명시 옵션을 검산/보정한다.
+ * 모델이 뽑은 조건에 코드가 확실히 아는 날짜 범위·명시 옵션·중복 제목을 검산/보정한다.
  */
 export function correctSearchCriteria(
   modelCriteria: AdvancedSearchCriteria,
@@ -605,7 +729,7 @@ export function correctSearchCriteria(
   }
 
   // 2. 명시적 체크박스·드롭다운 검산 (모델이 놓친 명시 옵션을 보완)
-  const { partial } = extractExplicitOptions(prompt);
+  const { partial, stripped } = extractExplicitOptions(prompt);
   if (partial.statuses?.length && !next.statuses?.length) next.statuses = partial.statuses;
   if (partial.docDirections?.length && !next.docDirections?.length) next.docDirections = partial.docDirections;
   if (partial.docKinds?.length && !next.docKinds?.length) next.docKinds = partial.docKinds;
@@ -616,7 +740,50 @@ export function correctSearchCriteria(
   if (partial.regCategories?.length && !next.regCategories?.length) next.regCategories = partial.regCategories;
   if (partial.specialRecords?.length && !next.specialRecords?.length) next.specialRecords = partial.specialRecords;
 
-  // 3. 모델이 아무 조건도 못 뽑았으면 규칙 파서로 폴백
+  // 3. 명시적 비-제목 필드 검산 (예: "수발신자가 상수도인것만"인데 모델이 sender를 빠뜨린 경우 보완)
+  const { fields: explicitFields } = extractExplicitNamedFields(stripped);
+  if (explicitFields.sender && !next.sender) next.sender = explicitFields.sender;
+  if (explicitFields.routeUserName && !next.routeUserName) {
+    next.routeUserName = explicitFields.routeUserName;
+    if (explicitFields.routeUserRole && !next.routeUserRole) next.routeUserRole = explicitFields.routeUserRole;
+  }
+  if (explicitFields.documentNumber && !next.documentNumber) next.documentNumber = explicitFields.documentNumber;
+  if (explicitFields.prodRegNumber && !next.prodRegNumber) next.prodRegNumber = explicitFields.prodRegNumber;
+  if (explicitFields.taskCard && !next.taskCard) next.taskCard = explicitFields.taskCard;
+  if (explicitFields.keyword && !next.keyword) next.keyword = explicitFields.keyword;
+
+  // 4. 제목 중복/누수 제거: 사용자가 제목 검색을 요청하지 않았는데 모델이 수(발)신자 등
+  //    다른 필드의 값을 제목에도 함께 넣었거나 안내 문구("이 중에서" 등)를 제목에 채운 경우 제거한다.
+  if (next.title) {
+    const hasOtherCriteria = hasAnyCriteria({ ...next, title: undefined });
+    const mentionsTitle = /제목/.test(prompt)
+      && !/제목(?:은|이|을)?\s*(?:말고|말구|아니라|빼고|제외|없이)/.test(prompt);
+    const otherTextFields = [
+      next.sender,
+      next.routeUserName,
+      next.documentNumber,
+      next.prodRegNumber,
+      next.taskCard,
+      next.keyword,
+    ].filter((v): v is string => Boolean(v));
+
+    const terms = next.title.split(/\s*&\s*/).map(t => t.trim()).filter(Boolean);
+    const keptTerms = terms.filter(term => {
+      if (hasOtherCriteria && STANDALONE_TITLE_FILLER_RE.test(term)) return false;
+      if (!mentionsTitle && otherTextFields.length > 0 && isTitleTermDuplicateOfOtherFields(term, otherTextFields, prompt)) {
+        return false;
+      }
+      return true;
+    });
+
+    if (keptTerms.length) {
+      next.title = keptTerms.join(' & ');
+    } else {
+      delete next.title;
+    }
+  }
+
+  // 5. 모델이 아무 조건도 못 뽑았으면 규칙 파서로 폴백
   const normalized = normalizeCriteria(next);
   return hasAnyCriteria(normalized) ? normalized : parseSearchCriteriaFromRules(prompt, now);
 }
@@ -744,4 +911,31 @@ export function splitDateRangeByYear(
     return { chunks: all.slice(0, maxChunks), truncatedChunks: true };
   }
   return { chunks: all, truncatedChunks: false };
+}
+
+/** 제목 비교용 정규화: 공백·괄호·구두점을 지우고 소문자로 맞춘다. */
+function normalizeTitleForMatch(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[\s()（）[\]{}<>「」『』〈〉《》"'“”‘’·:：,.\-_/~…]/g, '');
+}
+
+/** 온나라 제목 검색어(`A & B`)를 AND 검색어 목록으로 나눈다. */
+export function titleSearchTerms(title: string | undefined): string[] {
+  if (!title) return [];
+  return title
+    .split(/\s*&\s*/)
+    .map(term => normalizeTitleForMatch(term))
+    .filter(Boolean);
+}
+
+/**
+ * 검색 결과 행 제목이 제목 검색어와 관련 있는지 판단한다.
+ * ★ 온나라 목록 제목은 말줄임(…)으로 잘려 나올 수 있으므로, 검색어 중 하나라도 들어 있으면 관련 있음으로 본다.
+ *   검색어가 하나도 없는 행만 '조건과 무관한 행'으로 취급한다.
+ */
+export function rowTitleMatchesSearch(rowTitle: string, terms: string[]): boolean {
+  if (!terms.length) return true;
+  const normalized = normalizeTitleForMatch(rowTitle);
+  return terms.some(term => normalized.includes(term));
 }

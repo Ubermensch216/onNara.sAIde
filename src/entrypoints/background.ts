@@ -17,8 +17,8 @@ import { clearDownloadName, registerDownloadNaming, reserveDownloadName } from '
 import { bodyMarkdown, markdownDataUrl } from '@/lib/nunchi/body-text';
 import { documentReadState, isDocumentLedgerList, isReceivedDocumentList, normalizeForMatch, sameDocumentTitle, type StructuredDocumentList } from '@/lib/onnara/document-list';
 import { loadDocLedgerLocation, saveDocLedgerLocation } from '@/lib/onnara/ledger-location';
-import { clickMarkedSearchButton, readSearchNetState, SEARCH_DATE_FROM_MARK, SEARCH_DATE_TO_MARK, SEARCH_INPUT_MARK, SEARCH_SUBMIT_MARK, type SearchNetState } from '@/lib/onnara/advanced-search-form';
-import { formatAppliedCriteriaLabels, splitDateRangeByYear, type AdvancedSearchCriteria, type DocumentSearchResult, type SearchResultRow } from '@/lib/onnara/search-intent';
+import { ADVANCED_TOGGLE_MARK, clickMarkedElement, clickMarkedSearchButton, LEDGER_MENU_MARK, readSearchNetState, SEARCH_DATE_FROM_MARK, SEARCH_DATE_TO_MARK, SEARCH_INPUT_MARK, SEARCH_SUBMIT_MARK, type SearchNetState } from '@/lib/onnara/advanced-search-form';
+import { formatAppliedCriteriaLabels, rowTitleMatchesSearch, splitDateRangeByYear, titleSearchTerms, type AdvancedSearchCriteria, type DocumentSearchResult, type SearchResultRow } from '@/lib/onnara/search-intent';
 import {
   clickMarkedReadButton, READ_BUTTON_MARK, READ_DIALOG_ATTR, READ_FAILURE_PATTERN, READ_SUCCESS_PATTERN, readMarkReadDialogs,
 } from '@/lib/onnara/mark-read';
@@ -3369,7 +3369,7 @@ async function probeLedgerInTab(
   return null;
 }
 
-/** 탭의 모든 프레임에서 지정한 단계의 온나라 메뉴 항목을 찾아 클릭한다. */
+/** 탭의 모든 프레임에서 지정한 단계의 온나라 메뉴 항목을 찾아 MAIN world에서 클릭한다(MV3 CSP 차단 방지). */
 async function clickLedgerMenuInTab(
   tabId: number,
   phase: 'ledger' | 'group' | 'approval',
@@ -3379,7 +3379,52 @@ async function clickLedgerMenuInTab(
   const frameIds = [...new Set([0, ...(frames ?? []).map(f => f.frameId)])];
   for (const frameId of frameIds) {
     const reply = await sendToFrame(tabId, frameId, { type: 'CLICK_LEDGER_MENU', phase, control }, 3000);
-    if (reply.type === 'LEDGER_MENU_CLICKED' && reply.clicked) return true;
+    if (reply.type === 'LEDGER_MENU_CLICKED' && reply.clicked) {
+      try {
+        const [res] = await frameTimeout(chrome.scripting.executeScript({
+          target: { tabId, frameIds: [frameId] },
+          world: 'MAIN',
+          func: clickMarkedElement,
+          args: [LEDGER_MENU_MARK],
+        }), control);
+        if (res?.result) return true;
+      } catch {
+        // 클릭 직후 프레임 네비게이션으로 executeScript가 끊긴 경우는 정상 클릭으로 간주한다.
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** 닫혀 있는 상세검색 패널을 MAIN world 클릭으로 펼친다(`href="javascript:..."` CSP 차단 방지). */
+async function ensureAdvancedSearchOpenInFrame(
+  tabId: number,
+  frameId: number,
+  control: RequestControl,
+): Promise<boolean> {
+  const prep = await sendToFrame(tabId, frameId, { type: 'PREPARE_ADVANCED_TOGGLE', control }, 3000);
+  if (prep.type !== 'ADVANCED_TOGGLE_PREPARED') return false;
+  if (prep.state === 'open') return true;
+  if (prep.state !== 'marked') return false;
+
+  try {
+    await frameTimeout(chrome.scripting.executeScript({
+      target: { tabId, frameIds: [frameId] },
+      world: 'MAIN',
+      func: clickMarkedElement,
+      args: [ADVANCED_TOGGLE_MARK],
+    }), control);
+  } catch {
+    return false;
+  }
+
+  const deadline = Math.min(control.deadline - 1000, Date.now() + 3000);
+  while (Date.now() < deadline) {
+    assertCurrent(control, '', cancelled.has(control.id));
+    await delay(120);
+    const check = await sendToFrame(tabId, frameId, { type: 'PREPARE_ADVANCED_TOGGLE', control }, 1500);
+    if (check.type === 'ADVANCED_TOGGLE_PREPARED' && check.state === 'open') return true;
   }
   return false;
 }
@@ -3645,6 +3690,9 @@ export async function searchDocumentLedger(
     const warningsSet = new Set<string>();
     let finalListName = listName;
     let lastEffectiveDateRange: { from?: string; to?: string; isDefault: boolean } | undefined;
+    // ★ 검색 버튼을 잘못 눌러 조건이 적용되지 않은 목록(기본 목록)을 결과로 내보내지 않기 위한 제목 검증용 검색어
+    const titleTerms = titleSearchTerms(criteria.title);
+    let droppedUnrelated = 0;
 
     if (truncatedChunks) {
       warningsSet.add('조회 기간이 10년을 초과하여 최근 10개 연도만 분할 검색했습니다.');
@@ -3662,6 +3710,8 @@ export async function searchDocumentLedger(
       let execReply: (ContentToSW & { type: 'ADVANCED_SEARCH_EXECUTED' }) | null = null;
       let execFrameId = ledgerFrameId;
       for (const fId of frameCandidates) {
+        const opened = await ensureAdvancedSearchOpenInFrame(targetTabId, fId, taskControl);
+        if (!opened) continue;
         const reply = await sendToFrame(targetTabId, fId, {
           type: 'EXECUTE_ADVANCED_SEARCH',
           criteria: pass.criteria,
@@ -3840,6 +3890,24 @@ export async function searchDocumentLedger(
 
       if (latestList.listName) finalListName = latestList.listName;
 
+      // 5-1. 제목 조건 검증: 목록 1페이지에 제목 검색어가 들어간 행이 하나도 없으면
+      //      검색이 실제로 실행되지 않고 기본 목록이 남아 있는 것이므로 결과로 내보내지 않는다.
+      if (titleTerms.length && latestList.rows.length > 0
+        && !latestList.rows.some(row => rowTitleMatchesSearch(row.title ?? '', titleTerms))) {
+        if (passIdx > 0 && combinedRows.length > 0) {
+          warningsSet.add(`${pass.label ?? '일부 구간'} 조회 결과가 제목 조건(${criteria.title})과 맞지 않아 제외했습니다.`);
+          continue;
+        }
+        return {
+          type: 'ERROR',
+          error: {
+            code: 'UNKNOWN',
+            message: `온나라 목록이 제목 조건(${criteria.title})과 맞지 않아 검색이 제대로 실행되지 않은 것으로 보입니다.`,
+            hint: `누른 요소: ${clickedDesc || '확인 불가'}. 온나라 화면의 상세검색 조건을 확인하신 뒤 검색 버튼(돋보기)을 직접 눌러 주세요.`,
+          },
+        };
+      }
+
       // 6. 이 구간의 1페이지 위치 캡처 + 다중 페이지 수집 (1페이지 일치 검증 포함)
       const locatedResult = await sendToFrame(targetTabId, ledgerFrameId, {
         type: 'LOCATE_INBOX',
@@ -3849,11 +3917,17 @@ export async function searchDocumentLedger(
       const passFirstSlot = nextPageSlot++;
       let passTotal: number | null = null;
       let passAdded = 0;
+      let passDropped = 0;
 
       const pushRows = (rawRows: StructuredDocumentList['rows'], pageSlot: number): boolean => {
         const converted = toSearchResultRows(rawRows, pageSlot, combinedRows.length);
         for (const row of converted) {
           if (seenRowIds.has(row.id)) continue;
+          if (!rowTitleMatchesSearch(row.title, titleTerms)) {
+            droppedUnrelated++;
+            passDropped++;
+            continue;
+          }
           if (combinedRows.length >= maxRows) {
             combinedTruncated = true;
             return false;
@@ -3915,7 +3989,7 @@ export async function searchDocumentLedger(
         }
       }
 
-      combinedTotal += Math.max(passTotal ?? passAdded, passAdded);
+      combinedTotal += Math.max((passTotal ?? passAdded) - passDropped, passAdded);
     }
 
     const effectiveCriteria: AdvancedSearchCriteria = chunks.length
@@ -3926,6 +4000,9 @@ export async function searchDocumentLedger(
       appliedLabels.push(`${searchPasses.length}개 연도 분할 조회`);
     }
 
+    if (droppedUnrelated > 0) {
+      warningsSet.add(`제목 조건(${criteria.title})과 무관한 ${droppedUnrelated}건은 결과에서 제외했습니다.`);
+    }
     const warnings = [...warningsSet];
     const result: DocumentSearchResult = {
       query,

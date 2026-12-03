@@ -22,7 +22,7 @@ import { captureDocumentListLocation, captureListLocation, restoreDocumentListLo
 import { findBodyViewButton } from '@/lib/onnara/body-view';
 import { fetchInboxPage } from '@/lib/onnara/inbox-pages';
 import { markReadButton, selectMarkReadRows } from '@/lib/onnara/mark-read';
-import { findLedgerMenuTarget, hasAdvancedSearchUi, prepareAdvancedSearchInDom } from '@/lib/onnara/advanced-search-form';
+import { hasAdvancedSearchUi, markAdvancedSearchToggle, markLedgerMenuTarget, prepareAdvancedSearchInDom } from '@/lib/onnara/advanced-search-form';
 import { fitToBudget } from '@/lib/extract/budget';
 import { collectDocumentText } from '@/lib/extract/document-text';
 import { findPdfUrls, readPdfSources } from '@/lib/extract/pdf-source';
@@ -139,14 +139,19 @@ export default defineUnlistedScript(() => {
             : { type: 'FAILED', error: { code: 'UNKNOWN', message: prepared.message, ...(prepared.hint ? { hint: prepared.hint } : {}) } } satisfies ContentToSW);
         } else if (msg.type === 'MARK_READ_BUTTON') {
           sendResponse({ type: 'READ_BUTTON_MARKED', marked: markReadButton() } satisfies ContentToSW);
+        } else if (msg.type === 'PREPARE_ADVANCED_TOGGLE') {
+          sendResponse({
+            type: 'ADVANCED_TOGGLE_PREPARED',
+            state: markAdvancedSearchToggle(),
+          } satisfies ContentToSW);
         } else if (msg.type === 'EXECUTE_ADVANCED_SEARCH') {
           installDialogInterceptor();
           const beforeList = extractStructuredDocumentList();
           const previousFingerprint = JSON.stringify(beforeList?.rows.slice(0, 10) ?? []);
-          const prepared = await prepareAdvancedSearchInDom(msg.criteria);
+          const prepared = await prepareAdvancedSearchInDom(msg.criteria, document, { allowToggleClick: false });
           sendResponse({
             type: 'ADVANCED_SEARCH_EXECUTED',
-            submitted: Boolean(prepared.submitButton),
+            submitted: Boolean(prepared.submitButton) || Boolean(prepared.submitByEnter),
             applied: prepared.applied,
             missing: prepared.missing,
             unsupported: prepared.unsupported,
@@ -165,18 +170,14 @@ export default defineUnlistedScript(() => {
             ...(list?.listName ? { listName: list.listName } : {}),
           } satisfies ContentToSW);
         } else if (msg.type === 'CLICK_LEDGER_MENU') {
-          const target = findLedgerMenuTarget(msg.phase);
-          const label = target ? (target.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 40) : undefined;
+          // ★ 온나라 메뉴 링크(`href="javascript:..."`)를 ISOLATED world에서 직접 클릭하면 MV3 CSP에 차단된다.
+          //   DOM에 표지만 붙이고 실제 클릭은 Service Worker가 MAIN world(clickMarkedElement)에서 수행한다.
+          const marked = markLedgerMenuTarget(msg.phase);
           sendResponse({
             type: 'LEDGER_MENU_CLICKED',
-            clicked: Boolean(target),
-            ...(label ? { label } : {}),
+            clicked: marked.marked,
+            ...(marked.label ? { label: marked.label } : {}),
           } satisfies ContentToSW);
-          if (target) {
-            setTimeout(() => {
-              if (Date.now() < msg.control.deadline && !cancelled.has(msg.control.id)) target.click();
-            }, 0);
-          }
         } else if (msg.type === 'SCAN_ATTACHMENTS') {
           sendResponse({ type: 'ATTACHMENTS_FOUND', items: listAttachments() } satisfies ContentToSW);
         } else if (msg.type === 'MARK_ATTACHMENT') {

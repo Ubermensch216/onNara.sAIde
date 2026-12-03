@@ -3,7 +3,9 @@ import {
   formatAppliedCriteriaLabels,
   parseSearchCriteriaFromRules,
   readSearchCriteria,
+  rowTitleMatchesSearch,
   splitDateRangeByYear,
+  titleSearchTerms,
 } from './search-intent';
 
 /** 2026-12-03 (목) — 첨부 온나라 화면 기준일 */
@@ -55,6 +57,26 @@ describe('parseSearchCriteriaFromRules (오프라인 규칙 폴백)', () => {
     expect(span.dateFrom).toBe('2026-10-01');
     expect(span.dateTo).toBe('2026-11-15');
   });
+
+  it('자연어 수발신자·보고자 단독 검색 시 제목 항목을 채우지 않는다', () => {
+    expect(parseSearchCriteriaFromRules('이 중에서 수발신자가 상수도인것만 찾아줘.', BASE)).toEqual({
+      sender: '상수도',
+    });
+    expect(parseSearchCriteriaFromRules('수발신자가 디자인과인 문서 찾아줘', BASE)).toEqual({
+      sender: '디자인과',
+    });
+    expect(parseSearchCriteriaFromRules('수발신자가 만덕동인 것만 찾아줘', BASE)).toEqual({
+      sender: '만덕동',
+    });
+    expect(parseSearchCriteriaFromRules('보고자가 박경범인 문서 찾아줘', BASE)).toEqual({
+      routeUserRole: '보고자',
+      routeUserName: '박경범',
+    });
+    expect(parseSearchCriteriaFromRules('수발신자가 상수도이고 휴직 관련 문서 찾아줘', BASE)).toEqual({
+      sender: '상수도',
+      title: '휴직',
+    });
+  });
 });
 
 describe('readSearchCriteria (모델 응답 검산)', () => {
@@ -80,6 +102,111 @@ describe('readSearchCriteria (모델 응답 검산)', () => {
     expect(result.dateTo).toBe('2026-11-30');
     expect(result.docDirections).toEqual(['접수문서']);
     expect(result.sender).toBe('부산광역시 인사과');
+  });
+
+  it('수(발)신자·보고자·문서번호만 요청했는데 모델이 제목에도 같은 값을 복사한 경우 제목을 제거한다', () => {
+    // 사용자 실제 제보 사례: 수발신자가 상수도인 것만 요청했는데 title/sender 둘 다 상수도로 채워진 경우
+    expect(
+      readSearchCriteria(
+        JSON.stringify({ title: '상수도', sender: '상수도' }),
+        '이 중에서 수발신자가 상수도인것만 찾아줘.',
+        BASE,
+      ),
+    ).toEqual({ sender: '상수도' });
+
+    // 모델이 sender 일부나 조사 결합형, 안내 문구를 title로 넣은 경우
+    expect(
+      readSearchCriteria(
+        JSON.stringify({ title: '상수도', sender: '부산광역시 상수도사업본부' }),
+        '수발신자가 부산광역시 상수도사업본부인 문서 찾아줘',
+        BASE,
+      ),
+    ).toEqual({ sender: '부산광역시 상수도사업본부' });
+
+    expect(
+      readSearchCriteria(
+        JSON.stringify({ title: '상수도인것만', sender: '상수도' }),
+        '이 중에서 수발신자가 상수도인것만 찾아줘.',
+        BASE,
+      ),
+    ).toEqual({ sender: '상수도' });
+
+    expect(
+      readSearchCriteria(
+        JSON.stringify({ title: '이 중에서', sender: '상수도' }),
+        '이 중에서 수발신자가 상수도인것만 찾아줘.',
+        BASE,
+      ),
+    ).toEqual({ sender: '상수도' });
+
+    // 모델이 sender를 빠뜨리고 title에만 넣은 경우에도 명시적 수발신자를 복원하고 제목을 비운다
+    expect(
+      readSearchCriteria(
+        JSON.stringify({ title: '상수도' }),
+        '이 중에서 수발신자가 상수도인것만 찾아줘.',
+        BASE,
+      ),
+    ).toEqual({ sender: '상수도' });
+
+    // AND 제목에 수발신자 값이 섞여 들어간 경우 수발신자 토큰만 걷어낸다
+    expect(
+      readSearchCriteria(
+        JSON.stringify({ title: '상수도 & 누수', sender: '상수도' }),
+        '수발신자가 상수도이고 누수 관련 문서 찾아줘',
+        BASE,
+      ),
+    ).toEqual({ title: '누수', sender: '상수도' });
+
+    // 보고자/문서번호 단독 요청 시 제목 중복 제거
+    expect(
+      readSearchCriteria(
+        JSON.stringify({ title: '박경범', routeUserRole: '보고자', routeUserName: '박경범' }),
+        '보고자가 박경범인 문서 찾아줘',
+        BASE,
+      ),
+    ).toEqual({ routeUserRole: '보고자', routeUserName: '박경범' });
+
+    expect(
+      readSearchCriteria(
+        JSON.stringify({ title: '감사담당관-1234', documentNumber: '감사담당관-1234' }),
+        '문서번호가 감사담당관-1234인 공문',
+        BASE,
+      ),
+    ).toEqual({ documentNumber: '감사담당관-1234' });
+  });
+
+  it('제목과 수(발)신자를 모두 명시했거나 제목 키워드가 별도로 등장하면 제목을 유지한다', () => {
+    expect(
+      readSearchCriteria(
+        JSON.stringify({ title: '상수도', sender: '상수도' }),
+        '제목과 수발신자에 상수도 들어간 문서',
+        BASE,
+      ),
+    ).toEqual({ title: '상수도', sender: '상수도' });
+
+    expect(
+      readSearchCriteria(
+        JSON.stringify({ title: '상수도', sender: '상수도' }),
+        '제목 말고 수발신자가 상수도인 것만 찾아줘',
+        BASE,
+      ),
+    ).toEqual({ sender: '상수도' });
+
+    expect(
+      readSearchCriteria(
+        JSON.stringify({ title: '상수도', sender: '상수도사업본부' }),
+        '상수도사업본부에서 온 상수도 공문',
+        BASE,
+      ),
+    ).toEqual({ title: '상수도', sender: '상수도사업본부' });
+
+    expect(
+      readSearchCriteria(
+        JSON.stringify({ title: '상수도 누수', sender: '상수도사업본부' }),
+        '상수도사업본부에서 온 상수도 누수 관련 공문',
+        BASE,
+      ),
+    ).toEqual({ title: '상수도 누수', sender: '상수도사업본부' });
   });
 
   it('허용되지 않은 enum 값은 필터링하고 JSON 파싱 실패 시 규칙 폴백을 쓴다', () => {
@@ -128,5 +255,29 @@ describe('splitDateRangeByYear (온나라 1년 제한 대응)', () => {
       { from: '2021-01-01', to: '2021-12-31', label: '2021년' },
       { from: '2020-01-01', to: '2020-12-31', label: '2020년' },
     ]);
+  });
+});
+
+describe('rowTitleMatchesSearch (검색 결과 제목 검증)', () => {
+  const terms = titleSearchTerms('인사발령 & 승진');
+
+  it('검색어를 AND 목록으로 정규화한다', () => {
+    expect(terms).toEqual(['인사발령', '승진']);
+    expect(titleSearchTerms(undefined)).toEqual([]);
+  });
+
+  it('검색어가 들어 있는 제목(띄어쓰기·말줄임 포함)은 관련 있음으로 본다', () => {
+    expect(rowTitleMatchesSearch('인사발령사항 알림(명예퇴직 및 특별승진)', terms)).toBe(true);
+    expect(rowTitleMatchesSearch('부산광역시의회 인사 발령 사항 알림(승진 및 전보)', terms)).toBe(true);
+    expect(rowTitleMatchesSearch('인사발령사항 알림(4~5급…', terms)).toBe(true);
+  });
+
+  it('검색어가 하나도 없는 제목은 무관한 행으로 본다', () => {
+    expect(rowTitleMatchesSearch('유료도로법 일부개정법률안 의견조회', terms)).toBe(false);
+    expect(rowTitleMatchesSearch('2027년 재산등록 고지거부 심사기준 운영지침', terms)).toBe(false);
+  });
+
+  it('제목 조건이 없으면 모든 행을 통과시킨다', () => {
+    expect(rowTitleMatchesSearch('아무 제목', [])).toBe(true);
   });
 });

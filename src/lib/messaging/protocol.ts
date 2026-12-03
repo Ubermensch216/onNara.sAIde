@@ -330,6 +330,8 @@ export type SWToContent = (
   | { type: 'PREPARE_MARK_READ'; titles: string[] }
   /** 목록과 도구 모음이 다른 프레임에 있을 때 읽기처리 버튼을 찾는다. */
   | { type: 'MARK_READ_BUTTON' }
+  /** 문서등록대장 상세검색 패널이 닫혀 있으면 토글 버튼에 MAIN world 클릭 표지를 붙인다. */
+  | { type: 'PREPARE_ADVANCED_TOGGLE' }
   /** 문서등록대장 상세검색 영역을 열고 조건을 입력한 뒤 검색 버튼을 누른다(`/검색`). */
   | { type: 'EXECUTE_ADVANCED_SEARCH'; criteria: AdvancedSearchCriteria }
   /** 이 프레임에 문서등록대장 상세검색 UI(폼 또는 '상세검색' 버튼)가 있는지 확인한다. */
@@ -358,6 +360,7 @@ export type ContentToSW =
   | { type: 'DIALOG_CHECKED'; message?: string | null }
   | { type: 'MARK_READ_PREPARED'; checked: string[]; missing: string[]; buttonMarked: boolean }
   | { type: 'READ_BUTTON_MARKED'; marked: boolean }
+  | { type: 'ADVANCED_TOGGLE_PREPARED'; state: 'open' | 'marked' | 'missing' }
   | {
       type: 'ADVANCED_SEARCH_EXECUTED';
       submitted: boolean;

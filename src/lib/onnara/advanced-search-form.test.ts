@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  ADVANCED_TOGGLE_MARK,
+  clickMarkedElement,
   executeAdvancedSearchInDom,
   findLedgerMenuTarget,
   hasAdvancedSearchUi,
   isAdvancedSearchOpen,
+  LEDGER_MENU_MARK,
+  markAdvancedSearchToggle,
+  markLedgerMenuTarget,
+  prepareAdvancedSearchInDom,
 } from './advanced-search-form';
 
 /** 첨부된 온나라 `문서등록대장 > 상세검색` 실제 화면 구조를 그대로 재현한 픽스처 */
@@ -302,5 +308,239 @@ describe('executeAdvancedSearchInDom', () => {
     expect(res.submitted).toBe(true);
     expect(userSearched).toBe(false);
     expect(ledgerSearched).toBe(true);
+  });
+
+  it('온나라 BMS의 *_disp/*_value 쌍과 reportsday/reporteday·미러 hidden 날짜 필드를 8자리 YYYYMMDD로 동기화하고 무관한 필드는 건드리지 않는다', async () => {
+    let submittedFrom = '';
+    let submittedTo = '';
+    document.body.innerHTML = `
+      <form id="mainFrm">
+        <input type="hidden" name="istotal" value="">
+        <input type="hidden" name="isAutoInfo" value="N">
+        <input type="hidden" name="today" value="20261203">
+        <input type="hidden" name="reportsday" value="">
+        <input type="hidden" name="reporteday" value="">
+        <input type="hidden" name="searchsday_value" value="20250101">
+        <input type="hidden" name="searcheday_value" value="20251231">
+        <input type="hidden" name="opaque_fr" value="20250101">
+        <input type="hidden" name="opaque_to" value="20251231">
+        <div class="search-bar">
+          <select name="regYear">
+            <option value="2026">2026년</option>
+            <option value="2025" selected>2025년</option>
+            <option value="2024">2024년</option>
+          </select>
+          <a href="javascript:void(0);" id="btnSrch" class="btnSrch" title="검색">검색</a>
+          <button type="button" id="btnDetail">상세검색</button>
+        </div>
+        <table id="advTable">
+          <tr><th>제목</th><td><input type="text" name="title" value=""></td></tr>
+          <tr>
+            <th>보고일자</th>
+            <td>
+              <input type="text" name="searchsday_disp" value="2025.01.01" readonly> ~
+              <input type="text" name="searcheday_disp" value="2025.12.31" readonly>
+              <select name="periodPreset">
+                <option value="1Y" selected>1년</option>
+                <option value="CUSTOM">직접입력</option>
+              </select>
+            </td>
+          </tr>
+          <tr><th>공개여부</th><td><select name="open"><option value="">전체</option></select></td></tr>
+          <tr><th>시행구분</th><td><input type="checkbox"> 대내</td></tr>
+        </table>
+      </form>
+    `;
+    document.getElementById('btnSrch')!.addEventListener('click', () => {
+      submittedFrom = (document.querySelector('input[name="searchsday_value"]') as HTMLInputElement).value;
+      submittedTo = (document.querySelector('input[name="searcheday_value"]') as HTMLInputElement).value;
+    });
+
+    const res = await executeAdvancedSearchInDom({
+      title: '인사발령 & 승진',
+      dateFrom: '2026-01-01',
+      dateTo: '2026-12-03',
+    });
+
+    expect(res.submitted).toBe(true);
+    expect((document.querySelector('input[name="searchsday_disp"]') as HTMLInputElement).value).toBe('2026.01.01');
+    expect((document.querySelector('input[name="searcheday_disp"]') as HTMLInputElement).value).toBe('2026.12.03');
+    expect(submittedFrom).toBe('20260101');
+    expect(submittedTo).toBe('20261203');
+    expect((document.querySelector('input[name="reportsday"]') as HTMLInputElement).value).toBe('20260101');
+    expect((document.querySelector('input[name="reporteday"]') as HTMLInputElement).value).toBe('20261203');
+    expect((document.querySelector('input[name="opaque_fr"]') as HTMLInputElement).value).toBe('20260101');
+    expect((document.querySelector('input[name="opaque_to"]') as HTMLInputElement).value).toBe('20261203');
+    expect((document.querySelector('select[name="periodPreset"]') as HTMLSelectElement).value).toBe('CUSTOM');
+    expect((document.querySelector('select[name="regYear"]') as HTMLSelectElement).value).toBe('2026');
+    // 날짜와 무관하거나 기준일(today)인 hidden 필드는 절대 건드리지 않아야 한다.
+    expect((document.querySelector('input[name="istotal"]') as HTMLInputElement).value).toBe('');
+    expect((document.querySelector('input[name="isAutoInfo"]') as HTMLInputElement).value).toBe('N');
+    expect((document.querySelector('input[name="today"]') as HTMLInputElement).value).toBe('20261203');
+  });
+
+  it('보고일자 행의 -1년/+1년·▲▼·달력 버튼(onclick에 searchsday 포함)을 검색 버튼으로 오인하지 않고 돋보기를 누른다', async () => {
+    const clicks: string[] = [];
+    document.body.innerHTML = `
+      <form id="mainFrm">
+        <input type="hidden" name="searchsday_value" value="20261103">
+        <input type="hidden" name="searcheday_value" value="20261203">
+        <div class="search-bar">
+          <a href="#" id="yearPrevTop" onclick="fn_moveYear('searchsday','searcheday',-1);return false;">-1년</a>
+          <a href="#" id="refreshBtn" title="초기화">↻</a>
+          <a href="#" id="btnSearch" class="btn_search"><img src="/img/ico_search.png" alt="검색"></a>
+          <button type="button" id="btnDetail">상세검색</button>
+        </div>
+        <table id="advTable">
+          <tr><th>제목</th><td colspan="3"><input type="text" name="title" value=""></td></tr>
+          <tr>
+            <th>보고일자</th>
+            <td colspan="3">
+              <input type="text" name="searchsday_disp" value="2026.11.03" readonly>
+              <img id="cal1" src="/img/ico_cal.gif" onclick="showCalendar(document.mainFrm.searchsday_disp)">
+              <a href="#" id="downFrom" onclick="fn_searchMonth('searchsday',-6);return false;">▼</a>
+              <a href="#" id="upFrom" onclick="fn_searchMonth('searchsday',6);return false;">▲</a>
+              ~
+              <input type="text" name="searcheday_disp" value="2026.12.03" readonly>
+              <a href="#" id="yearPrev" onclick="fn_searchYear('searchsday','searcheday',-1);return false;">-1년</a>
+              <a href="#" id="yearNext" onclick="fn_searchYear('searchsday','searcheday',1);return false;">+1년</a>
+            </td>
+          </tr>
+          <tr><th>공개여부</th><td><select name="open"><option value="">전체</option></select></td></tr>
+          <tr><th>시행구분</th><td><input type="checkbox"> 대내</td></tr>
+        </table>
+      </form>
+    `;
+    for (const id of ['yearPrevTop', 'btnSearch', 'cal1', 'downFrom', 'upFrom', 'yearPrev', 'yearNext']) {
+      document.getElementById(id)!.addEventListener('click', () => { clicks.push(id); });
+    }
+
+    const res = await executeAdvancedSearchInDom({
+      title: '인사발령 & 승진',
+      dateFrom: '2026-01-01',
+      dateTo: '2026-12-03',
+    });
+
+    expect(res.submitted).toBe(true);
+    expect(clicks).toEqual(['btnSearch']);
+    expect((document.querySelector('input[name="searchsday_disp"]') as HTMLInputElement).value).toBe('2026.01.01');
+    expect((document.querySelector('input[name="searcheday_disp"]') as HTMLInputElement).value).toBe('2026.12.03');
+  });
+
+  it('문구 없는 돋보기 아이콘이 별도 칸에 있어도 상세검색 바로 앞 버튼으로 찾고, 목록의 "…의견조회" 제목 링크는 절대 누르지 않는다', async () => {
+    const clicks: string[] = [];
+    document.body.innerHTML = `
+      <form id="mainFrm">
+        <table class="search_bar"><tr>
+          <td><input type="text" name="sdate" value="2026.11.03"> ~ <input type="text" name="edate" value="2026.12.03"></td>
+          <td><select name="period"><option>1개월</option></select></td>
+          <td><a href="javascript:void(0);" id="topPrev" onclick="fn_moveYear(-1)">-1년</a></td>
+          <td><a href="javascript:void(0);" id="topNext" onclick="fn_moveYear(1)">+1년</a></td>
+          <td><a href="javascript:void(0);" id="refresh" onclick="fn_reload()"><img src="/img/btn_refresh.gif"></a></td>
+          <td><a href="javascript:void(0);" id="magnifier" onclick="goList()"><img src="/img/btn_s_go.gif"></a></td>
+          <td><a href="javascript:void(0);" id="btnDetail">상세검색</a></td>
+        </tr></table>
+        <table id="advTable">
+          <tr><th>제목</th><td colspan="3"><input type="text" name="title" value=""></td></tr>
+          <tr><th>공개여부</th><td><select name="open"><option value="">전체</option></select></td></tr>
+          <tr><th>시행구분</th><td><input type="checkbox"> 대내</td></tr>
+        </table>
+      </form>
+      <table id="list">
+        <tr><th><input type="checkbox"></th><th>번호</th><th>보고일자</th><th>제목</th><th>수(발)신자</th></tr>
+        <tr><td><input type="checkbox"></td><td>14363</td><td>2026.12.03</td>
+          <td><a href="javascript:void(0);" id="docLink" onclick="fn_view('A1')">유료도로법 일부개정법률안 의견조회</a></td><td>부산광역시</td></tr>
+        <tr><td><input type="checkbox"></td><td>14362</td><td>2026.12.03</td>
+          <td><a href="javascript:void(0);" id="docLink2" onclick="fn_view('A2')">조회</a></td><td>부산광역시</td></tr>
+      </table>
+    `;
+    for (const id of ['topPrev', 'topNext', 'refresh', 'magnifier', 'docLink', 'docLink2']) {
+      document.getElementById(id)!.addEventListener('click', () => { clicks.push(id); });
+    }
+
+    const res = await executeAdvancedSearchInDom({ title: '인사발령 & 승진', dateFrom: '2026-01-01', dateTo: '2026-12-03' });
+    expect(res.submitted).toBe(true);
+    expect(clicks).toEqual(['magnifier']);
+  });
+
+  it('검색 버튼을 확실히 찾지 못하면 목록 링크를 누르지 않고 제목 입력칸에서 Enter(keyCode 13)로 검색한다', async () => {
+    let opened = false;
+    let enterSearched = false;
+    document.body.innerHTML = `
+      <div><button type="button" id="btnDetail">상세검색</button></div>
+      <table id="advTable">
+        <tr><th>제목</th><td colspan="3"><input type="text" name="title" value=""></td></tr>
+        <tr><th>공개여부</th><td><select name="open"><option value="">전체</option></select></td></tr>
+        <tr><th>시행구분</th><td><input type="checkbox"> 대내</td></tr>
+      </table>
+      <table id="list">
+        <tr><td><input type="checkbox"></td><td>14363</td><td>2026.12.03</td>
+          <td><a href="#" id="docLink">유료도로법 의견조회</a></td><td>부산광역시</td></tr>
+      </table>
+    `;
+    document.getElementById('docLink')!.addEventListener('click', () => { opened = true; });
+    // 온나라식 인라인 핸들러: if (event.keyCode == 13) fn_search();
+    document.querySelector('input[name="title"]')!.addEventListener('keydown', (ev) => {
+      if ((ev as KeyboardEvent).keyCode === 13) enterSearched = true;
+    });
+    const res = await executeAdvancedSearchInDom({ title: '인사발령' });
+    expect(res.submitted).toBe(true);
+    expect(res.buttonDescription).toContain('Enter');
+    expect(enterSearched).toBe(true);
+    expect((document.querySelector('input[name="title"]') as HTMLInputElement).value).toBe('인사발령');
+    expect(opened).toBe(false);
+  });
+
+  it('이미지 버튼 검색바(상세검색 = <img alt>, 돋보기 onclick에 detail 포함, -1년도 이미지)에서 돋보기를 누른다', async () => {
+    const clicks: string[] = [];
+    document.body.innerHTML = `
+      <div class="list_search">
+        <span><input type="text" name="sdate" value="2026.01.01"> ~ <input type="text" name="edate" value="2026.12.03"></span>
+        <select name="year"><option>2026년</option></select>
+        <a href="javascript:fn_year(-1);" id="prevYear"><img src="/img/btn_year_prev.gif" alt="-1년"></a>
+        <a href="javascript:fn_year(1);" id="nextYear"><img src="/img/btn_year_next.gif" alt="+1년"></a>
+        <a href="javascript:fn_listReload();" id="reload"><img src="/img/btn_reload.gif" alt=""></a>
+        <a href="javascript:fn_detailSearch();" id="magnifier"><img src="/img/btn_magnifier.gif" alt=""></a>
+        <a href="javascript:fn_toggleDetail();" id="toggle"><img src="/img/btn_detail.gif" alt="상세검색"></a>
+      </div>
+      <table id="advTable">
+        <tr><th>제목</th><td colspan="3"><input type="text" name="title" value=""></td></tr>
+        <tr><th>공개여부</th><td><select name="open"><option value="">전체</option></select></td></tr>
+        <tr><th>시행구분</th><td><input type="checkbox"> 대내</td></tr>
+      </table>
+    `;
+    for (const id of ['prevYear', 'nextYear', 'reload', 'magnifier', 'toggle']) {
+      document.getElementById(id)!.addEventListener('click', (ev) => { ev.preventDefault(); clicks.push(id); });
+    }
+    const res = await executeAdvancedSearchInDom({ title: '인사발령 & 승진' });
+    expect(res.submitted).toBe(true);
+    expect(clicks).toEqual(['magnifier']);
+  });
+
+  it('MV3 CSP 차단을 피하기 위해 메뉴·상세검색 토글에 표지를 붙여 MAIN world 헬퍼(clickMarkedElement)로 클릭한다', async () => {
+    mountOnnaraFixture(false);
+    // allowToggleClick: false일 때는 ISOLATED world에서 토글을 직접 클릭하지 않는다.
+    const blocked = await prepareAdvancedSearchInDom({ sender: '상수도' }, document, { allowToggleClick: false });
+    expect(blocked.submitButton).toBeNull();
+    expect(isAdvancedSearchOpen()).toBe(false);
+
+    // 토글 표지 → MAIN world 헬퍼 클릭 → 패널 열림 확인
+    expect(markAdvancedSearchToggle()).toBe('marked');
+    expect(document.querySelector(`[${ADVANCED_TOGGLE_MARK}]`)?.id).toBe('btnDetail');
+    expect(clickMarkedElement(ADVANCED_TOGGLE_MARK)).toBe(true);
+    expect(document.querySelector(`[${ADVANCED_TOGGLE_MARK}]`)).toBeNull();
+    expect(markAdvancedSearchToggle()).toBe('open');
+
+    // 메뉴 표지 → MAIN world 헬퍼 클릭 확인
+    let menuClicked = false;
+    const nav = document.createElement('nav');
+    nav.innerHTML = `<a id="ledgerLink" href="javascript:void(0)">문서등록대장</a>`;
+    document.body.appendChild(nav);
+    document.getElementById('ledgerLink')!.addEventListener('click', () => { menuClicked = true; });
+    expect(markLedgerMenuTarget('ledger')).toEqual({ marked: true, label: '문서등록대장' });
+    expect(document.querySelector(`[${LEDGER_MENU_MARK}]`)?.id).toBe('ledgerLink');
+    expect(clickMarkedElement(LEDGER_MENU_MARK)).toBe(true);
+    expect(menuClicked).toBe(true);
+    expect(document.querySelector(`[${LEDGER_MENU_MARK}]`)).toBeNull();
   });
 });
