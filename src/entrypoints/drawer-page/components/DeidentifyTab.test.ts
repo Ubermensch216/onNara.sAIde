@@ -78,6 +78,26 @@ describe('DeidentifyTab (비식별화 탭)', () => {
     expect(document.querySelector<HTMLTextAreaElement>('#deid-body')?.value).toBe(BODY);
   });
 
+  it('1번 칸은 찾기를 마치면 접히고, 눌러서 다시 펼 수 있다', async () => {
+    await mountAndLoad();
+    const content = () => document.querySelector<HTMLElement>('#deid-step1-content')!;
+    const toggle = () => document.querySelector<HTMLElement>('#deid-step1')!.closest('button')!;
+    expect(content().hidden).toBe(false);
+    await act(async () => button('개인정보 찾기')?.click());
+    await settle();
+    expect(content().hidden).toBe(true);
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+    expect(toggle().textContent).toContain('본문');
+    await act(async () => toggle().click());
+    expect(content().hidden).toBe(false);
+    // 검토 초기화를 누르면 다시 펼쳐진다.
+    await act(async () => toggle().click());
+    expect(content().hidden).toBe(true);
+    await act(async () => toggle().click());
+    await act(async () => button('검토 초기화')?.click());
+    expect(content().hidden).toBe(false);
+  });
+
   it('찾은 후보는 미확인으로 시작하고, 모두 정하기 전에는 반영할 수 없다', async () => {
     await mountAndLoad();
     await act(async () => button('개인정보 찾기')?.click());

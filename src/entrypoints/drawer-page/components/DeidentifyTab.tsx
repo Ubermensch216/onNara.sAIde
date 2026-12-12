@@ -93,6 +93,8 @@ export function DeidentifyTab({ settings, needsOpenBody, hasWriteBodyBtn, onOpen
   const [rev, setRev] = useState(0);
   const refresh = () => setRev((v) => v + 1);
   const [preset, setPreset] = useState<PresetKey>(DEFAULT_PRESET);
+  /** 1번 칸 접기. 찾기를 마치면 검토 칸이 넓게 보이도록 접고, 초기화·새로 불러오기에서는 다시 편다. */
+  const [step1Folded, setStep1Folded] = useState(false);
   const [filter, setFilter] = useState<'pending' | 'all'>('all');
   const [manualValue, setManualValue] = useState('');
   const [manualType, setManualType] = useState<PiiType>('PERSON_NAME');
@@ -128,6 +130,7 @@ export function DeidentifyTab({ settings, needsOpenBody, hasWriteBodyBtn, onOpen
     aiAbortRef.current?.abort();
     listRef.current = [];
     setDetected(false);
+    setStep1Folded(false);
     setAiNote(null);
     setAppliedOnce(false);
     refresh();
@@ -206,6 +209,7 @@ export function DeidentifyTab({ settings, needsOpenBody, hasWriteBodyBtn, onOpen
     aiAbortRef.current?.abort();
     listRef.current = detectDraftPii(fields);
     setDetected(true);
+    setStep1Folded(true);
     setAiNote(null);
     setAppliedOnce(false);
     setFilter('all');
@@ -367,15 +371,13 @@ export function DeidentifyTab({ settings, needsOpenBody, hasWriteBodyBtn, onOpen
   return (
     <div className="flex flex-col flex-1 min-h-0 bg-slate-50 text-slate-800">
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {/* 안내 */}
-        <div className="p-3 bg-blue-50/70 border border-blue-200/80 rounded-lg flex items-start gap-2.5 text-xs text-blue-900">
-          <span className="text-blue-600 shrink-0 mt-0.5"><MaterialIcon name="security" size={16} /></span>
-          <div className="leading-relaxed">
-            <p className="font-semibold">safeDoc 엔진으로 제목·본문의 개인정보를 찾아 가립니다.</p>
-            <p className="text-[11px] text-blue-700 mt-0.5">
-              규칙 탐지는 이 PC 안에서만 돕니다. 찾은 후보는 자동으로 적용하지 않으며, 항목마다 처리/제외를 정해야 반영할 수 있습니다.
-            </p>
-          </div>
+        {/* 안내 — 핵심만 */}
+        <div className="px-3 py-2 bg-blue-50/70 border border-blue-200/80 rounded-lg flex items-center gap-2 text-xs text-blue-900">
+          <span className="text-blue-600 shrink-0"><MaterialIcon name="security" size={15} /></span>
+          <p className="leading-snug">
+            <span className="font-semibold">이 PC에서만 탐지</span>
+            <span className="text-blue-700"> · 처리/제외를 모두 정해야 반영</span>
+          </p>
         </div>
 
         {needsOpenBody && (
@@ -396,18 +398,34 @@ export function DeidentifyTab({ settings, needsOpenBody, hasWriteBodyBtn, onOpen
 
         {/* 1. 불러오기 */}
         <section className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs space-y-2.5" aria-labelledby="deid-step1">
-          <div className="flex items-center justify-between">
-            <h3 id="deid-step1" className="font-bold text-xs text-slate-700">1. 기안기 제목·본문</h3>
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              aria-expanded={!step1Folded}
+              aria-controls="deid-step1-content"
+              onClick={() => setStep1Folded((v) => !v)}
+              className="flex items-center gap-1 min-w-0 rounded px-1 py-0.5 -ml-1 hover:bg-slate-50 cursor-pointer focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <h3 id="deid-step1" className="font-bold text-xs text-slate-700 shrink-0">1. 기안기 제목·본문</h3>
+              <MaterialIcon name={step1Folded ? 'arrowDown' : 'arrowUp'} size={14} className="text-slate-500 shrink-0" />
+              <span className="sr-only">{step1Folded ? '펼치기' : '접기'}</span>
+              {step1Folded && (
+                <span className="text-[11px] font-normal text-slate-500 truncate">
+                  제목 {fields.title.length}자 · 본문 {fields.body.length.toLocaleString()}자
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={requestFetch}
               disabled={isFetching || aiRunning}
-              className="px-2 py-1 text-xs text-blue-700 hover:bg-blue-50 rounded-md font-medium transition inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+              className="shrink-0 px-2 py-1 text-xs text-blue-700 hover:bg-blue-50 rounded-md font-medium transition inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
             >
               <MaterialIcon name="refresh" size={14} className={isFetching ? 'animate-spin' : ''} />
               <span>{isFetching ? '불러오는 중...' : '다시 불러오기'}</span>
             </button>
           </div>
+          <div id="deid-step1-content" hidden={step1Folded} className="space-y-2.5">
           <label className="block text-[11px] font-semibold text-slate-500" htmlFor="deid-title">제목</label>
           <input
             id="deid-title"
@@ -459,6 +477,7 @@ export function DeidentifyTab({ settings, needsOpenBody, hasWriteBodyBtn, onOpen
               <MaterialIcon name="search" size={15} />
               <span>{detected ? '다시 찾기' : '개인정보 찾기'}</span>
             </button>
+          </div>
           </div>
         </section>
 
