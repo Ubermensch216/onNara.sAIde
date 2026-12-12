@@ -392,7 +392,7 @@ if (mode.startsWith('options') || OPTION_VIEWS.includes(mode)) {
     createRoot(document.getElementById('root')!).render(<OptionsApp />);
   }
 
-} else if (['drafter', 'drawer', 'templates', 'drafter-refs', 'drafter-review', 'onnara-drafter-sidecar', 'knowledge-drafter', 'drafter-workplan'].includes(mode)) {
+} else if (['drafter', 'drawer', 'templates', 'drafter-refs', 'drafter-review', 'onnara-drafter-sidecar', 'knowledge-drafter', 'drafter-workplan', 'drafter-deidentify'].includes(mode)) {
   await import('@/entrypoints/drawer-page/style.css');
   const { DrawerApp } = await import('@/entrypoints/drawer-page/DrawerApp');
   const { db } = await import('@/lib/storage/db');
@@ -484,9 +484,21 @@ if (mode.startsWith('options') || OPTION_VIEWS.includes(mode)) {
   });
 
   window.addEventListener('message', (event) => {
+    if (event.data?.type === 'DRAFT_GET_BODY_TEXT' && mode === 'drafter-deidentify') {
+      // 비식별화 탭 미리보기: 시험용 가상 개인정보가 든 민원 회신 기안.
+      window.postMessage({
+        type: 'DRAFT_BODY_TEXT_RESPONSE',
+        requestId: event.data.requestId,
+        title: '민원인 홍길동 고충민원 처리 결과 회신',
+        text: '1. 관련: 고충민원 접수(2026. 11. 3.)\n2. 신청인 정보\n  가. 성명: 홍길동\n  나. 주민등록번호: 900101-1234568\n  다. 연락처: 010-1234-5678, gildong@example.com\n  라. 주소: 부산광역시 연제구 중앙대로 1001\n3. 위 민원에 대하여 담당 직원 김민수 주무관이 현장을 확인하였으며, 처리 결과를 홍길동 님께 통보하였음을 알려 드립니다.  끝.',
+        source: 'webhwp',
+      }, '*');
+      return;
+    }
     if (event.data?.type === 'DRAFT_GET_BODY_TEXT') {
       window.postMessage({
         type: 'DRAFT_BODY_TEXT_RESPONSE',
+        requestId: event.data.requestId,
         title: '2026년도 인공지능 행정업무 시범사업 추진계획 수립의 건',
         text: '1. 추진 목적 및 배경\n  가. 인공지능 행정업무 시범사업 추진계획에 따른 지자체 행정 효율성을 제고함.\n  나. 온나라 전자문서 시스템과 연계한 마춤형 AI 사이드패널 도입을 추진코자 함.\n\n2. 주요 추진 내용\n  가. 부서별 공문서 검토 및 핵심 조치사항 도출 자동화 환경을 구축함.\n  나. 대용량 첨부파일 및 공문 본문의 스마트 일괄 수신 체계를 마련함.',
         source: '웹기안기 본문',
@@ -524,6 +536,8 @@ if (mode.startsWith('options') || OPTION_VIEWS.includes(mode)) {
             type: 'SAIDE_SET_DRAFT_PREVIEW',
             activeTab: 'templates',
           }, '*');
+        } else if (mode === 'drafter-deidentify') {
+          window.postMessage({ type: 'SAIDE_SET_DRAFT_PREVIEW', activeTab: 'deidentify' }, '*');
         } else if (mode === 'drafter-review') {
           window.postMessage({
             type: 'SAIDE_SET_DRAFT_PREVIEW',

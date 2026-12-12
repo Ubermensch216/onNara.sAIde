@@ -1,0 +1,85 @@
+// 작업 세션 관리 (기술명세서 Ⅶ-3, Ⅷ-4)
+// 대응정보는 작업 중 메모리에서만 관리하고 종료 시 초기화한다.
+// 단, 사용자 결정에 따라 대응표 JSON 다운로드 기능을 별도 제공한다 (mappingTable.js).
+
+import { PII_TYPES } from '../detect/types.js';
+import { resetIdCounter } from '../detect/engine.js';
+import { resetAiIdCounter } from '../ai/merge.js';
+
+export class WorkSession {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.file = null; // { name, size, ext, buffer }
+    this.parsed = null; // 파서 결과 { text, meta, ... }
+    this.candidates = []; // 개인정보 후보 배열
+    this.mapping = new Map(); // 내부키(type\0원문) → 치환값
+    this.typeCounters = new Map(); // 유형별 치환 일련번호 (FR-507: 새 작업 시 초기화)
+    this.typePolicies = this.defaultPolicies();
+    this.result = null; // { blob, fileName, beforeText, afterText }
+    this.summary = null;
+    this.history = []; // 검토 작업 되돌리기 스택 (FR-409)
+    this.manuallyAddedCount = 0;
+    this.excludedCount = 0;
+    this.tokenNamespace = ''; // 원문과 토큰이 충돌하면 '#a1' 등으로 변경 (ANALYSIS 2.10)
+    resetIdCounter();
+    resetAiIdCounter();
+  }
+
+  defaultPolicies() {
+    const policies = {};
+    for (const [code, def] of Object.entries(PII_TYPES)) {
+      policies[code] = def.defaultAction;
+    }
+    return policies;
+  }
+
+  // 내부키 생성 (기술명세서 Ⅶ-3)
+  static internalKey(type, originalText) {
+    return `${type}\0${originalText}`;
+  }
+
+  // 복원 토큰 충돌 방어 (ANALYSIS 2.10)
+  // "[성명_001]" 형태 문자열이 원문에 이미 있으면 복원 시 잘못된 치환이 일어난다.
+  // 치환을 시작하기 전에 원문을 검사해, 충돌하면 다른 이름공간('#a1'…)을 쓴다.
+  // 이미 토큰을 발급한 뒤에는 형태를 바꿀 수 없으므로 첫 치환 전에만 결정한다.
+  ensureTokenNamespace(text) {
+    if (this.mapping.size > 0) return; // 발급 시작 후에는 변경 불가
+    const candidates = ['', '#a1', '#a2', '#a3'];
+    for (const ns of candidates) {
+      const re = new RegExp(`\\[[^\\[\\]\\n]{1,20}${ns}_\\d{3}\\]`);
+      if (!re.test(text)) {
+        this.tokenNamespace = ns;
+        return;
+      }
+    }
+    // 네 가지 모두 충돌하는 문서는 사실상 없다 — 마지막 후보를 사용
+    this.tokenNamespace = candidates[candidates.length - 1];
+  }
+
+  // 동일 세션 내 동일값 일관 치환 (FR-505)
+  getReplacement(type, originalText) {
+    const key = WorkSession.internalKey(type, originalText);
+    if (this.mapping.has(key)) return this.mapping.get(key);
+    const n = (this.typeCounters.get(type) || 0) + 1;
+    this.typeCounters.set(type, n);
+    const token = PII_TYPES[type]?.token || '개인정보';
+    const replacement = `[${token}${this.tokenNamespace}_${String(n).padStart(3, '0')}]`;
+    this.mapping.set(key, replacement);
+    return replacement;
+  }
+
+  // 작업 종료 시 모든 참조 제거 (FR-705, NFR-004)
+  dispose() {
+    this.mapping.clear();
+    this.typeCounters.clear();
+    this.candidates.length = 0;
+    this.history.length = 0;
+    this.file = null;
+    this.parsed = null;
+    this.result = null;
+    this.summary = null;
+  }
+}

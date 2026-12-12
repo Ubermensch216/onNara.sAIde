@@ -48,7 +48,7 @@ export type DraftRequest =
   | { type: 'SAIDE_INSERT_LAST_FOCUSED'; text: string }
   | { type: 'DRAFT_APPLY_TITLE'; title: string }
   | { type: 'DRAFT_GET_BODY_TEXT'; requestId: string }
-  | { type: 'DRAFT_REPLACE_FIELDS'; requestId: string; title?: string; body?: string }
+  | { type: 'DRAFT_REPLACE_FIELDS'; requestId: string; title?: string; body?: string; purpose?: 'spellcheck' | 'deidentify' }
   | { type: 'DRAFT_GET_SELECTION_TEXT'; requestId: string }
   | { type: 'DRAFT_REPLACE_SELECTION_TEXT'; requestId: string; text: string; expectedSelectionText?: string };
 
@@ -216,7 +216,8 @@ export function validDraftHostRequest(value: unknown): boolean {
     case 'DRAFT_APPLY_INSERT': return boundedText(v.approvalToken, 100) && boundedText(v.text);
     case 'DRAFT_REPLACE_SELECTION_TEXT': return boundedText(v.text);
     case 'DRAFT_REPLACE_FIELDS':
-      return (v.title === undefined || boundedText(v.title, 500)) && (v.body === undefined || boundedText(v.body)) && (v.title !== undefined || v.body !== undefined);
+      return (v.title === undefined || boundedText(v.title, 500)) && (v.body === undefined || boundedText(v.body)) && (v.title !== undefined || v.body !== undefined)
+        && (v.purpose === undefined || v.purpose === 'spellcheck' || v.purpose === 'deidentify');
     default: return false;
   }
 }

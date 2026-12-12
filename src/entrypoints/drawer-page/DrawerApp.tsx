@@ -33,6 +33,7 @@ import {
 import type { UserRef } from '@/lib/storage/user-refs';
 import { TemplateManager } from './components/TemplateManager';
 import { ReviewTab } from './components/ReviewTab';
+import { DeidentifyTab } from './components/DeidentifyTab';
 import { StyledDraftPreview } from './components/StyledDraftPreview';
 import { buildStyledInsert, formatHierarchyPrompt, layoutDraft } from '@/lib/template-format/apply';
 import { MaterialIcon } from './components/MaterialIcon';
@@ -85,7 +86,7 @@ function formatLabel(ref: UserRef): string {
 
 export function DrawerApp() {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
-  const [activeTab, setActiveTab] = useState<'draft' | 'templates' | 'review'>('draft');
+  const [activeTab, setActiveTab] = useState<'draft' | 'templates' | 'review' | 'deidentify'>('draft');
 
   // 문서 컨텍스트 상태
   const [docTitle, setDocTitle] = useState<string>('');
@@ -819,14 +820,14 @@ export function DrawerApp() {
         </button>
       </header>
 
-      {/* ── 상단 탭 메뉴: 초안 작성 / 서식관리 (서식관리는 별도 관리 화면) ── */}
-      <nav className="flex items-center border-b border-slate-200 bg-white px-3 gap-1 pt-1.5 shrink-0" role="tablist">
+      {/* ── 상단 탭 메뉴: 초안 작성 / 서식관리 / 문장 다듬기 / 비식별화 ── */}
+      <nav className="flex items-center border-b border-slate-200 bg-white px-2 gap-0.5 pt-1.5 shrink-0 overflow-x-auto" role="tablist">
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'draft'}
           onClick={() => setActiveTab('draft')}
-          className={`px-3 py-2 font-semibold text-xs sm:text-[13px] border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
+          className={`px-2 py-2 font-semibold text-xs sm:text-[13px] border-b-2 transition flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
             activeTab === 'draft'
               ? 'border-blue-600 text-blue-700 bg-blue-50/60 rounded-t'
               : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50 rounded-t'
@@ -840,7 +841,7 @@ export function DrawerApp() {
           role="tab"
           aria-selected={activeTab === 'templates'}
           onClick={() => setActiveTab('templates')}
-          className={`px-3 py-2 font-semibold text-xs sm:text-[13px] border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
+          className={`px-2 py-2 font-semibold text-xs sm:text-[13px] border-b-2 transition flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
             activeTab === 'templates'
               ? 'border-blue-600 text-blue-700 bg-blue-50/60 rounded-t'
               : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50 rounded-t'
@@ -859,7 +860,7 @@ export function DrawerApp() {
           role="tab"
           aria-selected={activeTab === 'review'}
           onClick={() => setActiveTab('review')}
-          className={`px-3 py-2 font-semibold text-xs sm:text-[13px] border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
+          className={`px-2 py-2 font-semibold text-xs sm:text-[13px] border-b-2 transition flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
             activeTab === 'review'
               ? 'border-blue-600 text-blue-700 bg-blue-50/60 rounded-t'
               : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50 rounded-t'
@@ -867,6 +868,20 @@ export function DrawerApp() {
         >
           <MaterialIcon name="spellcheck" size={16} />
           <span>문장 다듬기</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'deidentify'}
+          onClick={() => setActiveTab('deidentify')}
+          className={`px-2 py-2 font-semibold text-xs sm:text-[13px] border-b-2 transition flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'deidentify'
+              ? 'border-blue-600 text-blue-700 bg-blue-50/60 rounded-t'
+              : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50 rounded-t'
+          }`}
+        >
+          <MaterialIcon name="security" size={16} />
+          <span>비식별화</span>
         </button>
       </nav>
 
@@ -879,6 +894,30 @@ export function DrawerApp() {
             loadDraftTemplates().then(setTemplates);
           }}
         />
+      ) : activeTab === 'deidentify' ? (
+        /* ── 탭 4: 비식별화 (safeDoc 엔진으로 제목·본문의 개인정보 탐지·가림) ── */
+        <>
+        <DeidentifyTab
+          settings={settings}
+          needsOpenBody={needsOpenBody}
+          hasWriteBodyBtn={hasWriteBodyBtn}
+          onOpenBodyClick={clickOpenBody}
+          onShowToast={(msg) => {
+            setStatusMsg(msg);
+            if (reviewToastTimerRef.current) clearTimeout(reviewToastTimerRef.current);
+            reviewToastTimerRef.current = setTimeout(() => setStatusMsg(''), Math.max(3200, msg.length * 90));
+          }}
+        />
+        {statusMsg && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="shrink-0 px-3 py-2 bg-blue-50 border-t border-blue-200 text-blue-900 text-center font-medium text-xs"
+          >
+            {statusMsg}
+          </div>
+        )}
+        </>
       ) : activeTab === 'review' ? (
         /* ── 탭 3: 퇴고 화면 (본 화면 맞춤법 검사 및 블럭 메뉴) ── */
         <>

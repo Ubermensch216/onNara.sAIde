@@ -90,6 +90,10 @@ it('기안기 요청의 제목·본문 상한과 삽입 모드를 검증한다',
   expect(validDraftHostRequest({ type: 'DRAFT_APPLY_TITLE', title: 'x'.repeat(501) })).toBe(false);
   expect(validDraftHostRequest({ type: 'DRAFT_PREPARE_INSERT', payload: { text: '본문', mode: 'overwrite' } })).toBe(false);
   expect(validDraftHostRequest({ type: 'UNKNOWN' })).toBe(false);
+  // 비식별화 탭은 같은 필드 교체 요청에 purpose를 달아 보낸다. 정해진 값만 받는다.
+  expect(validDraftHostRequest({ type: 'DRAFT_REPLACE_FIELDS', body: '비식별본', purpose: 'deidentify' })).toBe(true);
+  expect(validDraftHostRequest({ type: 'DRAFT_REPLACE_FIELDS', body: '교정본', purpose: 'spellcheck' })).toBe(true);
+  expect(validDraftHostRequest({ type: 'DRAFT_REPLACE_FIELDS', body: '본문', purpose: 'other' })).toBe(false);
 });
 it('버블 AI가 도구 호출·이미지·과대 입력을 전달하지 못하게 한다', () => {
   const body = { model: 'gemma4:e2b', messages: [{ role: 'user', content: '다듬기' }] };

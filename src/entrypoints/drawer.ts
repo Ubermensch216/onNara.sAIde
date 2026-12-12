@@ -1256,6 +1256,8 @@ function mountDrawer() {
       // 퇴고 탭: 교정된 제목·본문으로 기안기 필드 값을 교체한다. 교체 후 다시 읽어 확인한 결과만 성공으로 본다.
       const wantTitle = typeof msg.title === 'string' ? msg.title.trim() : '';
       const wantBody = typeof msg.body === 'string' ? msg.body.trim() : '';
+      // 퇴고 탭은 '교정본', 비식별화 탭은 '비식별본'으로 알린다.
+      const resultLabel = msg.purpose === 'deidentify' ? '비식별본' : '교정본';
       let written = { title: false, body: false };
       let debug = '';
       try {
@@ -1289,11 +1291,11 @@ function mountDrawer() {
       console.info('[sAIde] 기안기 필드 교체', { written, debug });
 
       let message: string;
-      if (!failedParts.length) message = `기안기 ${okParts.join('·')}에 교정본이 반영되었습니다. 내용을 확인하고 직접 저장해 주세요.`;
+      if (!failedParts.length) message = `기안기 ${okParts.join('·')}에 ${resultLabel}이 반영되었습니다. 내용을 확인하고 직접 저장해 주세요.`;
       else {
         const failedLabel = failedParts.join('·');
         message = `${failedLabel} 필드를 찾지 못했거나 반영을 확인하지 못했습니다.` +
-          (copied ? ' 교정본을 복사했으니 직접 붙여넣어 주세요.' : '') +
+          (copied ? ` ${resultLabel}을 복사했으니 직접 붙여넣어 주세요.` : '') +
           (okParts.length ? ` (${okParts.join('·')}은 반영됨)` : '') + (debug ? ` [${debug}]` : '');
       }
       iframe.contentWindow?.postMessage(
