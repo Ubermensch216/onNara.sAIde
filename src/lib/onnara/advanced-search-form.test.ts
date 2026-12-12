@@ -455,6 +455,8 @@ describe('executeAdvancedSearchInDom', () => {
       </table>
     `;
     for (const id of ['topPrev', 'topNext', 'refresh', 'magnifier', 'docLink', 'docLink2']) {
+      // onclick 속성(goList() 등)은 버튼 판별 근거로 남기되, jsdom에 없는 온나라 전역 함수 호출(ReferenceError)은 막는다.
+      document.getElementById(id)!.onclick = null;
       document.getElementById(id)!.addEventListener('click', () => { clicks.push(id); });
     }
 
@@ -542,5 +544,48 @@ describe('executeAdvancedSearchInDom', () => {
     expect(clickMarkedElement(LEDGER_MENU_MARK)).toBe(true);
     expect(menuClicked).toBe(true);
     expect(document.querySelector(`[${LEDGER_MENU_MARK}]`)).toBeNull();
+  });
+});
+
+describe('빠른검색 줄과 상세검색 표를 감싼 바깥 레이아웃 표 (/검색 2025년부터 2026년 회귀)', () => {
+  function mountNestedLayout(): void {
+    document.body.innerHTML = `
+      <form id="listForm">
+        <table id="layout"><tr><td>
+          <table class="quick"><tr>
+            <td><select name="srchGb"><option value="">구분</option></select></td>
+            <td><input type="text" name="srchSdate" value="2026.11.12"> ~ <input type="text" name="srchEdate" value="2026.12.12"></td>
+            <td><select name="srchTerm"><option>1개월</option></select></td>
+            <td><a href="javascript:void(0);" id="magnifier"><img src="/img/btn_s_go.gif"></a></td>
+            <td><a href="javascript:void(0);" id="btnDetail">상세검색</a></td>
+          </tr></table>
+          <table id="advTable">
+            <tr><th>제목</th><td colspan="3"><input type="text" name="title" value=""></td></tr>
+            <tr><th>문서번호</th><td><input type="text" name="docNo" value=""></td></tr>
+            <tr><th>보고일자</th><td colspan="3">
+              <input type="text" name="reportSdate" value="2026.01.01"> ~ <input type="text" name="reportEdate" value="2026.12.12">
+            </td></tr>
+            <tr><th>시행구분</th><td><input type="checkbox" name="enf" value="IN"> 대내</td></tr>
+            <tr><th>등록구분</th><td><input type="checkbox" name="reg" value="1"> 일반문서</td></tr>
+          </table>
+        </td></tr></table>
+      </form>
+    `;
+  }
+
+  it('동점인 바깥 표 대신 안쪽 상세검색 표를 고르고, 빠른검색 줄 날짜도 분할 구간(2025년)으로 맞춘다', async () => {
+    mountNestedLayout();
+    const res = await prepareAdvancedSearchInDom(
+      { title: 'AI & 우수사례', dateFrom: '2025-01-01', dateTo: '2025-12-31' },
+      document,
+      { allowToggleClick: false },
+    );
+    expect(res.error).toBeUndefined();
+    expect((document.querySelector('input[name="reportSdate"]') as HTMLInputElement).value).toBe('2025.01.01');
+    expect((document.querySelector('input[name="reportEdate"]') as HTMLInputElement).value).toBe('2025.12.31');
+    // 이전에는 바깥 레이아웃 표가 상세검색 컨테이너로 잡혀 빠른검색 줄이 '2026.11.12 ~ 2026.12.12'로 남았다.
+    expect((document.querySelector('input[name="srchSdate"]') as HTMLInputElement).value).toBe('2025.01.01');
+    expect((document.querySelector('input[name="srchEdate"]') as HTMLInputElement).value).toBe('2025.12.31');
+    expect((document.querySelector('input[name="title"]') as HTMLInputElement).value).toBe('AI & 우수사례');
   });
 });

@@ -18,7 +18,7 @@ import { bodyMarkdown, markdownDataUrl } from '@/lib/nunchi/body-text';
 import { documentReadState, isDocumentLedgerList, isReceivedDocumentList, normalizeForMatch, sameDocumentTitle, type StructuredDocumentList } from '@/lib/onnara/document-list';
 import { loadDocLedgerLocation, saveDocLedgerLocation } from '@/lib/onnara/ledger-location';
 import { ADVANCED_TOGGLE_MARK, clickMarkedElement, clickMarkedSearchButton, LEDGER_MENU_MARK, readSearchNetState, SEARCH_DATE_FROM_MARK, SEARCH_DATE_TO_MARK, SEARCH_INPUT_MARK, SEARCH_SUBMIT_MARK, type SearchNetState } from '@/lib/onnara/advanced-search-form';
-import { formatAppliedCriteriaLabels, rowTitleMatchesSearch, splitDateRangeByYear, titleSearchTerms, type AdvancedSearchCriteria, type DocumentSearchResult, type SearchResultRow } from '@/lib/onnara/search-intent';
+import { chunksInRunOrder, countRowsOutsideRange, formatAppliedCriteriaLabels, formatSplitPassLabel, reportDateSortKey, rowTitleMatchesSearch, splitDateRangeByYear, titleSearchTerms, type AdvancedSearchCriteria, type DocumentSearchResult, type SearchResultRow } from '@/lib/onnara/search-intent';
 import {
   clickMarkedReadButton, READ_BUTTON_MARK, READ_DIALOG_ATTR, READ_FAILURE_PATTERN, READ_SUCCESS_PATTERN, readMarkReadDialogs,
 } from '@/lib/onnara/mark-read';
@@ -3674,8 +3674,10 @@ export async function searchDocumentLedger(
     }
 
     const { chunks, truncatedChunks } = splitDateRangeByYear(criteria.dateFrom, criteria.dateTo);
+    // ★ 오래된 연도부터 최신 연도 순으로 조회한다. 온나라 본 화면에는 마지막 구간 결과만 남으므로
+    //   가장 최근 연도(사용자가 가장 먼저 확인할 결과)가 화면에 남도록 최신 연도를 마지막에 실행한다.
     const searchPasses: Array<{ criteria: AdvancedSearchCriteria; label?: string }> = chunks.length
-      ? chunks.map(chunk => ({
+      ? chunksInRunOrder(chunks).map(chunk => ({
           criteria: { ...criteria, dateFrom: chunk.from, dateTo: chunk.to },
           label: chunk.label,
         }))
@@ -3693,6 +3695,8 @@ export async function searchDocumentLedger(
     // ★ 검색 버튼을 잘못 눌러 조건이 적용되지 않은 목록(기본 목록)을 결과로 내보내지 않기 위한 제목 검증용 검색어
     const titleTerms = titleSearchTerms(criteria.title);
     let droppedUnrelated = 0;
+    // 분할 조회 구간별 수집 건수 (카드에 '2025년 0건·2026년 6건'처럼 표시해 누락 여부를 드러낸다)
+    const passCounts: Array<{ label: string; count: number | null }> = [];
 
     if (truncatedChunks) {
       warningsSet.add('조회 기간이 10년을 초과하여 최근 10개 연도만 분할 검색했습니다.');
@@ -3727,7 +3731,8 @@ export async function searchDocumentLedger(
       if (!execReply || !execReply.submitted) {
         if (passIdx > 0 && combinedRows.length > 0) {
           warningsSet.add(`${pass.label ?? '일부 구간'} 검색을 건너뛰었습니다: ${execReply?.error || '상세검색 영역을 찾지 못함'}`);
-          break;
+          passCounts.push({ label: pass.label ?? '일부 구간', count: null });
+          continue;
         }
         return {
           type: 'ERROR',
@@ -3765,7 +3770,11 @@ export async function searchDocumentLedger(
           };
         }
         if (!outcome?.clicked) {
-          if (passIdx > 0 && combinedRows.length > 0) break;
+          if (passIdx > 0 && combinedRows.length > 0) {
+            warningsSet.add(`${pass.label ?? '일부 구간'} 검색 버튼을 누르지 못해 건너뛰었습니다.`);
+            passCounts.push({ label: pass.label ?? '일부 구간', count: null });
+            continue;
+          }
           return {
             type: 'ERROR',
             error: {
@@ -3877,7 +3886,11 @@ export async function searchDocumentLedger(
       }
 
       if (!latestList) {
-        if (passIdx > 0 && combinedRows.length > 0) continue;
+        if (passIdx > 0 && combinedRows.length > 0) {
+          warningsSet.add(`${pass.label ?? '일부 구간'} 조회 결과를 읽지 못해 제외했습니다.`);
+          passCounts.push({ label: pass.label ?? '일부 구간', count: null });
+          continue;
+        }
         return {
           type: 'ERROR',
           error: {
@@ -3896,6 +3909,7 @@ export async function searchDocumentLedger(
         && !latestList.rows.some(row => rowTitleMatchesSearch(row.title ?? '', titleTerms))) {
         if (passIdx > 0 && combinedRows.length > 0) {
           warningsSet.add(`${pass.label ?? '일부 구간'} 조회 결과가 제목 조건(${criteria.title})과 맞지 않아 제외했습니다.`);
+          passCounts.push({ label: pass.label ?? '일부 구간', count: null });
           continue;
         }
         return {
@@ -3990,6 +4004,21 @@ export async function searchDocumentLedger(
       }
 
       combinedTotal += Math.max((passTotal ?? passAdded) - passDropped, passAdded);
+      passCounts.push({ label: pass.label ?? `${passIdx + 1}번째 구간`, count: passAdded });
+      if (searchPasses.length > 1 && passAdded === 0) {
+        warningsSet.add(`${pass.label ?? '일부 구간'} 구간은 온나라 조회 결과가 없었습니다.`);
+      }
+      if (searchPasses.length > 1 && latestList.rows.length > 0) {
+        const outside = countRowsOutsideRange(latestList.rows, pass.criteria.dateFrom, pass.criteria.dateTo);
+        if (outside === latestList.rows.length) {
+          warningsSet.add(`${pass.label ?? '일부 구간'} 결과의 보고일자가 조회 기간과 맞지 않습니다. 온나라 화면의 날짜 조건을 확인해 주세요.`);
+        }
+      }
+    }
+
+    // 오래된 연도부터 조회했으므로 카드에는 최신 보고일자 순으로 다시 정렬한다(같은 날짜는 온나라 목록 순서 유지).
+    if (searchPasses.length > 1) {
+      combinedRows.sort((a, b) => reportDateSortKey(b.reportDate).localeCompare(reportDateSortKey(a.reportDate)));
     }
 
     const effectiveCriteria: AdvancedSearchCriteria = chunks.length
@@ -3997,7 +4026,7 @@ export async function searchDocumentLedger(
       : criteria;
     const appliedLabels = formatAppliedCriteriaLabels(effectiveCriteria, lastEffectiveDateRange);
     if (searchPasses.length > 1) {
-      appliedLabels.push(`${searchPasses.length}개 연도 분할 조회`);
+      appliedLabels.push(formatSplitPassLabel(searchPasses.length, passCounts));
     }
 
     if (droppedUnrelated > 0) {

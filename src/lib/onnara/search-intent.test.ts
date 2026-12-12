@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  chunksInRunOrder,
+  countRowsOutsideRange,
   formatAppliedCriteriaLabels,
+  formatSplitPassLabel,
+  reportDateSortKey,
   parseSearchCriteriaFromRules,
   readSearchCriteria,
   rowTitleMatchesSearch,
@@ -255,6 +259,53 @@ describe('splitDateRangeByYear (온나라 1년 제한 대응)', () => {
       { from: '2021-01-01', to: '2021-12-31', label: '2021년' },
       { from: '2020-01-01', to: '2020-12-31', label: '2020년' },
     ]);
+  });
+});
+
+describe('다중 연도 분할 조회 보조 함수 (/검색 2025년부터 2026년 회귀)', () => {
+  const TODAY = new Date(2026, 11, 12);
+
+  it('2025~2026 검색은 2025년을 먼저, 2026년(오늘까지)을 마지막에 조회해 온나라 화면에 최신 연도가 남는다', () => {
+    const { chunks } = splitDateRangeByYear('2025-01-01', '2026-12-31', TODAY);
+    expect(chunksInRunOrder(chunks)).toEqual([
+      { from: '2025-01-01', to: '2025-12-31', label: '2025년' },
+      { from: '2026-01-01', to: '2026-12-12', label: '2026년' },
+    ]);
+    // 원본 배열(최신 연도 우선, 10년 초과 시 최근 연도 유지 기준)은 바꾸지 않는다.
+    expect(chunks[0]!.label).toBe('2026년');
+  });
+
+  it('보고일자 정렬 키는 점·하이픈·한글 표기를 모두 YYYYMMDD로 맞춘다', () => {
+    expect(reportDateSortKey('2026.12.11')).toBe('20261211');
+    expect(reportDateSortKey('2025-3-7')).toBe('20250307');
+    expect(reportDateSortKey('2025년 3월 7일')).toBe('20250307');
+    expect(reportDateSortKey('')).toBe('');
+  });
+
+  it('두 연도 결과를 합치면 최신 보고일자 순으로 정렬되고 2025년 행도 남는다', () => {
+    const rows = [
+      { reportDate: '2025.11.20', title: 'AI 우수사례 2025-b' },
+      { reportDate: '2025.03.02', title: 'AI 우수사례 2025-a' },
+      { reportDate: '2026.12.11', title: 'AI 우수사례 2026-b' },
+      { reportDate: '2026.06.30', title: 'AI 우수사례 2026-a' },
+    ];
+    rows.sort((a, b) => reportDateSortKey(b.reportDate).localeCompare(reportDateSortKey(a.reportDate)));
+    expect(rows.map(r => r.reportDate)).toEqual(['2026.12.11', '2026.06.30', '2025.11.20', '2025.03.02']);
+  });
+
+  it('조회 기간 밖 보고일자 행을 센다(날짜 조건이 적용되지 않았는지 판별)', () => {
+    const rows = [{ reportDate: '2026.12.11' }, { reportDate: '2026.06.30' }, { reportDate: '' }];
+    expect(countRowsOutsideRange(rows, '2025-01-01', '2025-12-31')).toBe(2);
+    expect(countRowsOutsideRange(rows, '2026-01-01', '2026-12-12')).toBe(0);
+  });
+
+  it('분할 조회 라벨에 연도별 건수를 표시해 빠진 연도를 드러낸다', () => {
+    expect(formatSplitPassLabel(2, [
+      { label: '2025년', count: 0 },
+      { label: '2026년', count: 6 },
+    ])).toBe('2개 연도 분할 조회(2025년 0건·2026년 6건)');
+    expect(formatSplitPassLabel(2, [{ label: '2025년', count: null }])).toBe('2개 연도 분할 조회(2025년 확인 불가)');
+    expect(formatSplitPassLabel(2, [])).toBe('2개 연도 분할 조회');
   });
 });
 

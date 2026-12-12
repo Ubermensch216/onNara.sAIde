@@ -913,6 +913,49 @@ export function splitDateRangeByYear(
   return { chunks: all, truncatedChunks: false };
 }
 
+/**
+ * 분할 구간을 실제 조회 순서(오래된 연도 → 최신 연도)로 돌려준다.
+ * ★ 온나라 본 화면에는 마지막으로 실행한 구간의 결과만 남으므로, 최신 연도를 마지막에 조회해
+ *   사이드패널 카드 상단 결과와 온나라 화면이 같은 연도를 보여 주게 한다.
+ */
+export function chunksInRunOrder(chunks: DateChunk[]): DateChunk[] {
+  return [...chunks].sort((a, b) => a.from.localeCompare(b.from));
+}
+
+/** 보고일자('2026.12.03', '2026-12-03' 등)를 정렬·비교용 'YYYYMMDD'로 바꾼다. 해석 불가면 빈 문자열. */
+export function reportDateSortKey(value: string | undefined): string {
+  const m = /(\d{4})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/.exec(value ?? '');
+  return m ? `${m[1]}${m[2]!.padStart(2, '0')}${m[3]!.padStart(2, '0')}` : '';
+}
+
+/** 목록 행 중 보고일자가 조회 기간(YYYY-MM-DD) 밖에 있는 행 수. 보고일자를 읽지 못한 행은 세지 않는다. */
+export function countRowsOutsideRange(
+  rows: Array<{ reportDate?: string }>,
+  dateFrom: string | undefined,
+  dateTo: string | undefined,
+): number {
+  const from = dateFrom ? dateFrom.replace(/-/g, '') : '';
+  const to = dateTo ? dateTo.replace(/-/g, '') : '';
+  let outside = 0;
+  for (const row of rows) {
+    const key = reportDateSortKey(row.reportDate);
+    if (!key) continue;
+    if ((from && key < from) || (to && key > to)) outside++;
+  }
+  return outside;
+}
+
+/** 분할 조회 라벨: '2개 연도 분할 조회(2025년 0건·2026년 6건)'. 읽지 못한 구간은 '확인 불가'. */
+export function formatSplitPassLabel(
+  passCount: number,
+  counts: Array<{ label: string; count: number | null }>,
+): string {
+  const base = `${passCount}개 연도 분할 조회`;
+  if (!counts.length) return base;
+  const detail = counts.map(c => `${c.label} ${c.count === null ? '확인 불가' : `${c.count}건`}`).join('·');
+  return `${base}(${detail})`;
+}
+
 /** 제목 비교용 정규화: 공백·괄호·구두점을 지우고 소문자로 맞춘다. */
 function normalizeTitleForMatch(value: string): string {
   return value

@@ -90,7 +90,9 @@ export function findAdvancedSearchContainer(root: ParentNode = document): HTMLEl
     const pairs = collectHeaderPairs(table);
     if (!pairs.length) continue;
     const score = pairs.filter(pair => ADVANCED_ANCHOR_LABELS.some(anchor => pair.label.includes(anchor))).length;
-    if (score >= 2 && (!best || score > best.score)) {
+    // ★ 온나라 판본에 따라 빠른검색 줄과 상세검색 표를 감싼 바깥 레이아웃 표가 같은 점수를 얻는다.
+    //   동점이면 안쪽(실제 상세검색) 표를 고른다. 바깥 표를 고르면 빠른검색 줄 날짜가 '상세검색 안'으로 오인되어 동기화되지 않는다.
+    if (score >= 2 && (!best || score > best.score || (score === best.score && best.el.contains(table)))) {
       best = { el: table, score };
     }
   }
@@ -1147,10 +1149,11 @@ export async function prepareAdvancedSearchInDom(
 
       // ★ 같은 문서의 다른 날짜 입력칸(상단 기본 검색바의 숨겨진 날짜 입력칸 포함)과 그 *_value 쌍도 동기화한다.
       const DATE_VALUE_RE = /^\d{4}[.\-/]\d{2}[.\-/]\d{2}$/;
+      //   상세검색 컨테이너 안에 있더라도 보고일자 칸이 아니면(바깥 레이아웃 표 안의 빠른검색 줄 등) 동기화 대상이다.
       const otherDateInputs = [...root.querySelectorAll<HTMLInputElement>('input')]
         .filter(el =>
           !dateInputs.includes(el) &&
-          !container.contains(el) &&
+          !(dateCell?.contains(el)) &&
           isTextControl(el) &&
           DATE_VALUE_RE.test(el.value.trim()),
         );
