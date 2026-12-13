@@ -274,8 +274,9 @@ Object.assign(window, { chrome: {
   },
   permissions: {
     async getAll() { return { origins: ['http://localhost:11434/*'] }; },
-    async contains() { return false; },
-    async request() { return false; },
+    // 분석 확인 카드 화면은 사이트 접근이 허락된 상태여야 카드까지 간다.
+    async contains() { return mode === 'analysis-confirm'; },
+    async request() { return mode === 'analysis-confirm'; },
     async remove() { return false; },
   },
 } });
@@ -390,10 +391,68 @@ if (mode.startsWith('options') || OPTION_VIEWS.includes(mode)) {
   } else {
     const { default: OptionsApp } = await import('@/entrypoints/options/OptionsApp');
     createRoot(document.getElementById('root')!).render(<OptionsApp />);
+    // 설정은 한 장짜리 긴 화면이다. 구역별 캡처는 그 구역 앞의 구역을 숨겨 맨 위로 올린다.
+    // (헤드리스 --screenshot은 스크롤한 위치를 그리지 못해 빈 화면이 찍힌다.)
+    const OPTION_SECTION: Record<string, string> = {
+      'options-agent': '에이전트',
+      'options-alerts': '기한 알림',
+      'options-access': '페이지 접근',
+      'options-nunchi': '눈치코치 연동',
+    };
+    const heading = OPTION_SECTION[mode];
+    if (heading) {
+      const scrollTo = (tries = 0) => {
+        const h2 = [...document.querySelectorAll('h2')].find(h => h.textContent?.trim() === heading);
+        if (!h2) {
+          if (tries < 40) setTimeout(() => scrollTo(tries + 1), 100);
+          return;
+        }
+        // 모든 구역을 담은 상자를 찾고, 대상 구역 앞의 구역(제목 h2가 든 것)만 숨긴다. 머리말은 남긴다.
+        let container: Element = document.querySelector('h2')!;
+        while (container.parentElement && !container.contains(h2)) container = container.parentElement;
+        let block: Element = h2;
+        while (block.parentElement && block.parentElement !== container) block = block.parentElement;
+        let sib = block.previousElementSibling;
+        while (sib) {
+          if (sib.querySelector('h2') || sib.tagName === 'H2') (sib as HTMLElement).style.display = 'none';
+          sib = sib.previousElementSibling;
+        }
+      };
+      setTimeout(() => scrollTo(), 1200);
+    }
   }
 
-} else if (['drafter', 'drawer', 'templates', 'drafter-refs', 'drafter-review', 'onnara-drafter-sidecar', 'knowledge-drafter', 'drafter-workplan', 'drafter-deidentify'].includes(mode)) {
+} else if (['drafter', 'drawer', 'templates', 'templates-format', 'drafter-refs', 'drafter-review', 'drafter-review-block', 'onnara-drafter-sidecar', 'knowledge-drafter', 'drafter-workplan', 'drafter-deidentify', 'drafter-deidentify-result'].includes(mode)) {
   await import('@/entrypoints/drawer-page/style.css');
+  if (mode === 'templates-format') {
+    // 서식 파일에서 가져온 서식(본문 서식 포함)을 하나 넣어 두고, 수정 창을 연 화면을 찍는다.
+    const { BUILTIN_TEMPLATES } = await import('@/lib/onnara/draft-templates');
+    const { buildTemplateFormat } = await import('@/lib/template-format');
+    const ch = (sizePt: number, bold = false) => ({ font: '휴먼명조', sizePt, bold, spacingPct: -5, ratioPct: 100 });
+    const pa = (leftPt: number, indentPt: number, beforePt = 0) => ({ lineSpacingPct: 160, beforePt, afterPt: 0, leftPt, indentPt, align: 'justify' as const });
+    const format = buildTemplateFormat({
+      paras: [
+        { text: '□ 추진 배경', char: ch(16, true), para: pa(0, 0, 10) },
+        { text: ' ○ 인공지능 행정업무 시범사업 추진계획에 따른 행정 효율성 제고', char: ch(15), para: pa(10, -10, 6) },
+        { text: '  - 온나라 전자문서 시스템과 연계한 맞춤형 지원', char: ch(14), para: pa(20, -8) },
+        { text: '□ 추진 계획', char: ch(16, true), para: pa(0, 0, 10) },
+        { text: ' ○ 부서별 공문서 검토 및 조치사항 도출 자동화', char: ch(15), para: pa(10, -10, 6) },
+        { text: '  - 시범 부서 선정 및 의견 수렴', char: ch(14), para: pa(20, -8) },
+      ],
+      tables: [],
+      page: { widthMm: 210, heightMm: 297, marginMm: { top: 20, bottom: 15, left: 20, right: 20 } },
+      bodyFieldUsed: false,
+      notes: [],
+    }, { fileName: '부서_업무보고_양식.hwpx', kind: 'hwpx', sha256: 'sample', importedAt: now - 3600000 });
+    data['saide.draft_templates'] = [
+      ...JSON.parse(JSON.stringify(BUILTIN_TEMPLATES)),
+      {
+        id: 'custom-format-1', title: '부서 업무보고 양식 서식', documentType: '업무보고',
+        description: "'부서_업무보고_양식.hwpx'에서 가져온 서식", sections: format.headings,
+        format, createdAt: now - 3600000, updatedAt: now - 3600000,
+      },
+    ];
+  }
   const { DrawerApp } = await import('@/entrypoints/drawer-page/DrawerApp');
   const { db } = await import('@/lib/storage/db');
 
@@ -484,7 +543,7 @@ if (mode.startsWith('options') || OPTION_VIEWS.includes(mode)) {
   });
 
   window.addEventListener('message', (event) => {
-    if (event.data?.type === 'DRAFT_GET_BODY_TEXT' && mode === 'drafter-deidentify') {
+    if (event.data?.type === 'DRAFT_GET_BODY_TEXT' && mode.startsWith('drafter-deidentify')) {
       // 비식별화 탭 미리보기: 시험용 가상 개인정보가 든 민원 회신 기안.
       window.postMessage({
         type: 'DRAFT_BODY_TEXT_RESPONSE',
@@ -536,8 +595,51 @@ if (mode.startsWith('options') || OPTION_VIEWS.includes(mode)) {
             type: 'SAIDE_SET_DRAFT_PREVIEW',
             activeTab: 'templates',
           }, '*');
-        } else if (mode === 'drafter-deidentify') {
+        } else if (mode === 'templates-format') {
+          window.postMessage({ type: 'SAIDE_SET_DRAFT_PREVIEW', activeTab: 'templates' }, '*');
+          const openEditor = (tries = 0) => {
+            const editBtn = document.querySelector<HTMLButtonElement>('button[aria-label="부서 업무보고 양식 서식 서식 수정"]');
+            if (editBtn) editBtn.click();
+            else if (tries < 40) setTimeout(() => openEditor(tries + 1), 100);
+          };
+          setTimeout(() => openEditor(), 200);
+        } else if (mode === 'drafter-review-block') {
+          window.postMessage({ type: 'SAIDE_SET_DRAFT_PREVIEW', activeTab: 'review' }, '*');
+          setTimeout(() => {
+            window.postMessage({ type: 'SAIDE_SET_REVIEW_PREVIEW', subTab: 'block' }, '*');
+            setTimeout(() => {
+              const area = document.querySelector<HTMLTextAreaElement>('textarea');
+              const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+              if (area && setter) {
+                setter.call(area, '온나라 전자문서 시스템과 연계해서 맞춤형 AI 사이드패널을 도입하는 것을 추진하려고 합니다.');
+                area.dispatchEvent(new Event('input', { bubbles: true }));
+              }
+            }, 150);
+          }, 120);
+        } else if (mode.startsWith('drafter-deidentify')) {
           window.postMessage({ type: 'SAIDE_SET_DRAFT_PREVIEW', activeTab: 'deidentify' }, '*');
+          // 캡처에 후보 검토 단계가 보이도록 불러온 뒤 '개인정보 찾기'를 한 번 누른다.
+          const clickFind = (tries = 0) => {
+            const findBtn = [...document.querySelectorAll<HTMLButtonElement>('button')]
+              .find((b) => b.textContent?.includes('개인정보 찾기') && !b.disabled);
+            if (findBtn) {
+              findBtn.click();
+              if (mode === 'drafter-deidentify-result') setTimeout(() => void processAll(), 300);
+            } else if (tries < 40) setTimeout(() => clickFind(tries + 1), 100);
+          };
+          // 결과 화면: 후보를 모두 '처리'로 정하고 3번 칸(비식별본 확인·반영)으로 내린다.
+          const processAll = async () => {
+            const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+            for (const b of [...document.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent?.trim() === '처리')) {
+              b.click();
+              await wait(30);
+            }
+            await wait(300);
+            [...document.querySelectorAll('*')]
+              .find(e => e.children.length === 0 && e.textContent?.trim().startsWith('3. 비식별본'))
+              ?.scrollIntoView({ block: 'start' });
+          };
+          setTimeout(() => clickFind(), 200);
         } else if (mode === 'drafter-review') {
           window.postMessage({
             type: 'SAIDE_SET_DRAFT_PREVIEW',
@@ -976,6 +1078,52 @@ if (mode.startsWith('options') || OPTION_VIEWS.includes(mode)) {
       } as never,
     );
   }
+  if (mode === 'search-chat') {
+    // `/검색` 결과 카드. 인명·문서번호는 문서용 표본이다.
+    const searchRows = [
+      ['14347', '2026.12.03', '인공지능 행정업무 시범사업 수요조사 회신', '부산광역시 디지털정책과', '접수', true],
+      ['14345', '2026.12.03', '2026년도 정보화예산 편성 및 집행지침 알림', '행정안전부 지역정보화지원과', '접수', true],
+      ['14312', '2026.12.01', '인공지능 행정업무 시범사업 추진계획 알림', '행정안전부 디지털정부혁신과', '접수', true],
+      ['14288', '2026.11.28', '시범사업 보안서약서 제출 안내', '부산광역시 정보보안과', '접수', false],
+      ['14251', '2026.11.25', '인공지능 시범사업 설명회 개최 알림', '한국지능정보사회진흥원', '접수', true],
+      ['14203', '2026.11.20', '인공지능 행정업무 시범사업 참여기관 모집', '행정안전부 디지털정부혁신과', '접수', false],
+    ] as const;
+    messages.splice(0, messages.length,
+      { id: 1, conversationId: 1, role: 'user' as const, content: '/검색 인공지능 시범사업 최근 1개월', createdAt: now } as never,
+      {
+        id: 2, conversationId: 1, role: 'assistant' as const, createdAt: now + 1, content: '',
+        searchResult: {
+          query: '인공지능 시범사업 최근 1개월',
+          criteria: { title: '인공지능 시범사업' },
+          appliedLabels: ['제목: 인공지능 시범사업', '보고일자: 2026.11.13 ~ 2026.12.13'],
+          listName: '문서등록대장(디지털정책과)',
+          totalCount: searchRows.length,
+          truncated: false,
+          originUrl: sampleTab.url,
+          searchedAt: now,
+          pageLocations: { 1: { url: sampleTab.url, framePath: [0] } },
+          rows: searchRows.map(([no, date, title, sender, status, att]) => ({
+            id: `DOC-${no}`, rowNumber: no, reportDate: date, title, sender, status,
+            reporter: '홍길동', hasAttachment: att, pageNumber: 1,
+          })),
+        },
+      } as never,
+    );
+  }
+  if (mode === 'onboarding') data['saide.onboardingSeen'] = 0;
+  if (mode === 'conversations') {
+    const sampleConversations = [
+      '2026년도 인공지능 행정업무 시범사업 추진계획 알림',
+      '문서등록대장 — 인공지능 시범사업 검색',
+      '2026년도 지자체 정보화예산 편성 및 집행지침 알림',
+      '공공데이터 개방 및 품질진단 지원사업 수요조사 안내',
+      '시범사업 보안서약서 제출 안내',
+    ].map((title, i) => ({
+      id: i + 1, tabId: -1, title, originUrl: sampleTab.url,
+      createdAt: now - i * 86400000 - 3600000, updatedAt: now - i * 86400000,
+    }));
+    Object.defineProperty(db.conversations, 'orderBy', { value: rowsOf(sampleConversations) });
+  }
   useChat.setState({ openForTab: async () => { useChat.setState({ messages }); } });
   const { default: App } = await import('@/entrypoints/sidepanel/App');
 
@@ -1012,6 +1160,45 @@ if (mode.startsWith('options') || OPTION_VIEWS.includes(mode)) {
         extractedAt: now,
       },
     });
+
+    if (mode === 'schedule-intent') {
+      useChat.setState({
+        pendingSchedule: {
+          typed: '@일정 다음 주 화요일 오후 3시 시범사업 설명회 참석',
+          plan: {
+            kind: 'create',
+            duplicate: null,
+            task: {
+              title: '시범사업 설명회 참석',
+              status: 'todo',
+              dueDate: '2026-12-22',
+              due: { date: '2026-12-22', time: '15:00', text: '다음 주 화요일 오후 3시', yearInferred: true },
+              notes: '말로 등록한 일정',
+            },
+          },
+        } as never,
+      });
+    } else if (mode === 'analysis-confirm') {
+      // `/요약`을 치고 Enter — 분석 전 확인 카드(첨부문서분석포함)가 뜬다.
+      const area = document.querySelector<HTMLTextAreaElement>('textarea');
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+      if (area && setter) {
+        area.focus();
+        setter.call(area, '/요약');
+        area.dispatchEvent(new Event('input', { bubbles: true }));
+        setTimeout(() => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })), 150);
+      }
+    } else if (mode === 'conversations') {
+      document.querySelector<HTMLButtonElement>('button[aria-label="대화 목록"]')?.click();
+    } else if (mode === 'slash-menu') {
+      const area = document.querySelector<HTMLTextAreaElement>('textarea');
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+      if (area && setter) {
+        area.focus();
+        setter.call(area, '/');
+        area.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
 
     if (mode === 'approval') {
       useChat.setState({

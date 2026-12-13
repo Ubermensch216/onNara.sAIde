@@ -39,7 +39,21 @@ $views = @(
   @('knowledge-chat', '14-knowledge-chat.png', '520,940'),
   @('options-tongdal', '15-options-tongdal.png', '1120,1000'),
   @('drafter-review', '16-drafter-review.png', '520,940'),
-  @('workplan-chat', '17-workplan.png', '520,940')
+  @('workplan-chat', '17-workplan.png', '520,940'),
+  @('drafter-deidentify', '18-drafter-deidentify.png', '520,940'),
+  @('drafter-deidentify-result', '19-drafter-deidentify-result.png', '520,940'),
+  @('drafter-review-block', '20-drafter-review-block.png', '520,940'),
+  @('templates-format', '21-template-format-editor.png', '520,940'),
+  @('search-chat', '22-search.png', '520,940'),
+  @('slash-menu', '23-slash-menu.png', '520,940'),
+  @('analysis-confirm', '24-analysis-confirm.png', '520,940'),
+  @('schedule-intent', '25-schedule-intent.png', '520,940'),
+  @('onboarding', '26-onboarding.png', '520,940'),
+  @('conversations', '27-conversations.png', '520,940'),
+  @('options-agent', '28-options-agent.png', '1120,1000'),
+  @('options-alerts', '29-options-alerts.png', '1120,1000'),
+  @('options-access', '30-options-access.png', '1120,1000'),
+  @('options-nunchi', '31-options-nunchi-backup.png', '1120,1000')
 )
 
 foreach ($view in $views) {
