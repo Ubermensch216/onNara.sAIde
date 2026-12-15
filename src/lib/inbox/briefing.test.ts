@@ -75,14 +75,14 @@ it('내 업무 키워드를 등록하지 않았으면 어떤 문서도 내 업�
   }
 });
 
-it('내 업무 키워드는 제목과 부서에서 찾고, 이유에 등록한 키워드가 그대로 나온다', () => {
+it('내 업무 키워드는 제목에서만 찾는다 — 부서 칸은 우리 부서로 온 공문이면 모두 같아 변별력이 없다', () => {
   const plan = planBriefing([
-    row({ title: '일반 안내', department: '정보화담당관' }),
-    row({ title: '일반 안내', department: '총무과' }),
-  ], [], options({ classify: { now: NOW, interests: ['정보화'] } }));
+    row({ title: '수입금출납원 계좌 세입금 처리 협조 요청', department: '감사담당관' }),
+    row({ title: '자체감사 결과 보고', department: '감사담당관' }),
+  ], [], options({ classify: { now: NOW, interests: ['감사'] } }));
+  expect(plan.briefed.map(doc => doc.title)).toEqual(['자체감사 결과 보고', '수입금출납원 계좌 세입금 처리 협조 요청']);
   expect(plan.briefed.map(doc => doc.category)).toEqual(['mine', 'notice']);
-  // 부서 칸에서 걸린 것은 이유에 그렇게 적는다. 부서명을 키워드로 넣으면 그 부서 문서가 모두 내 업무가 되기 때문이다.
-  expect(plan.briefed[0]!.reason).toBe('내 업무 키워드 "정보화" (부서에서 일치)');
+  expect(plan.briefed[0]!.reason).toBe('내 업무 키워드 "감사"');
 });
 
 it('조치를 요구하는 말만으로는 내 업무로 보지 않고 단순 공람으로 본다', () => {

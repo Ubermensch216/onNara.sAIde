@@ -82,19 +82,16 @@ export function hasMyWorkKeywords(keywords: readonly string[] | undefined): bool
  * ★ 내 업무 판정의 **유일한** 근거다. 기본 키워드도, 모델의 짐작도, 비슷한 제목의 학습도 없다.
  *   등록한 것이 없으면 어떤 문서도 걸리지 않는다.
  */
-export function findMyWorkKeyword(row: Pick<InboxRow, 'title' | 'department'>, keywords: readonly string[] | undefined): string | undefined {
-  const text = normalizeForMatch(`${row.title} ${row.department}`);
+export function findMyWorkKeyword(row: Pick<InboxRow, 'title'>, keywords: readonly string[] | undefined): string | undefined {
+  // ★ 제목에서만 찾는다. 부서 칸은 우리 부서로 온 공문이면 모두 같은 값이라 변별력이 없다
+  //   (실사용에서 부서명 키워드 "감사" 하나로 감사담당관 공람 전부가 내 업무가 되었다).
+  const text = normalizeForMatch(row.title);
   return (keywords ?? []).filter(isUsableKeyword).find(keyword => text.includes(normalizeForMatch(keyword)));
 }
 
-/**
- * 내 업무로 판정한 이유. 키워드가 제목이 아니라 부서 칸에서 걸렸으면 그렇게 적는다.
- *
- * ★ 부서명을 키워드로 등록하면 그 부서의 문서가 모두 내 업무가 된다. 사용자가 그 사실을 이유 줄에서 바로 알아야 한다.
- */
-export function myWorkReason(row: Pick<InboxRow, 'title'>, keyword: string): string {
-  const inTitle = normalizeForMatch(row.title).includes(normalizeForMatch(keyword));
-  return inTitle ? `내 업무 키워드 "${keyword}"` : `내 업무 키워드 "${keyword}" (부서에서 일치)`;
+/** 내 업무로 판정한 이유. 키워드는 언제나 제목에서 걸린 것이다. */
+export function myWorkReason(keyword: string): string {
+  return `내 업무 키워드 "${keyword}"`;
 }
 
 export function classifyByRules(row: InboxRow, options: ClassifyOptions = {}): RuleVerdict {
@@ -113,7 +110,7 @@ export function classifyByRules(row: InboxRow, options: ClassifyOptions = {}): R
   }
 
   const interest = findMyWorkKeyword(row, options.interests);
-  if (interest) return { category: 'mine', reason: myWorkReason(row, interest), ...(due ? { due } : {}) };
+  if (interest) return { category: 'mine', reason: myWorkReason(interest), ...(due ? { due } : {}) };
 
   return { category: 'notice', reason: NO_KEYWORD_REASON, ...(due ? { due } : {}) };
 }
