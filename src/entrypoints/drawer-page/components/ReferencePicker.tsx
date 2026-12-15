@@ -131,10 +131,13 @@ function OnnaraRefItem({
                 <span
                   role="status"
                   title="AI 요약 정리 중..."
-                  className="relative inline-flex items-center justify-center text-blue-400/80"
+                  className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-1.5 py-0.5 text-blue-600 animate-pulse"
                 >
-                  <span className="animate-ping absolute inline-flex h-3 w-3 rounded-full bg-blue-300/40" />
-                  <MaterialIcon name="autoAwesome" size={13} className="relative animate-pulse" />
+                  <span className="relative inline-flex items-center justify-center">
+                    <span className="animate-ping absolute inline-flex h-4 w-4 rounded-full bg-blue-400/60" />
+                    <MaterialIcon name="autoAwesome" size={15} className="relative animate-bounce" />
+                  </span>
+                  <span className="text-[11px] font-semibold">AI 요약 중</span>
                   <span className="sr-only">AI 요약 정리 중...</span>
                 </span>
               )}
