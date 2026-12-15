@@ -125,7 +125,7 @@
 
 #### ① 확장 설치
 
-1. [onnara-saide-0.1.0-edge.zip](release/2026-12-15/onnara-saide-0.1.0-edge.zip)을 내려받습니다.
+1. [onnara-saide-0.1.0-edge.zip](release/onnara-saide-0.1.0-edge.zip)을 내려받습니다.
 2. `C:\onNara.sAIde`처럼 **계속 둘 폴더**에 압축을 풉니다. 이 폴더를 지우면 확장과 저장 데이터가 함께 사라집니다.
 3. Edge 주소창에 `edge://extensions`를 입력하고 **개발자 모드**를 켭니다.
 4. **압축 해제된 확장 로드**를 눌러, `manifest.json`이 바로 보이는 폴더를 선택합니다.
