@@ -128,7 +128,7 @@ export function TaskRegisterCard({ candidates, source, conversationId, model, on
                       {candidate.evidenceVerified ? t('sched.verified') : t('sched.unverified')}
                     </span>
                     {candidate.foundByCode && <span className="sched-badge ok">{t('sched.foundByCode')}</span>}
-                    {already && <span className="sched-badge">{t('sched.bucket.done')}</span>}
+                    {already && <span className="sched-badge">{t('sched.registered')}</span>}
                   </span>
                   {candidate.evidence && <span className="task-candidate-evidence">{candidate.evidence}</span>}
                 </span>

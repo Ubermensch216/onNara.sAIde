@@ -558,6 +558,7 @@ const ko = {
   'sched.registerHint': 'AI가 뽑은 후보입니다. 확인한 것만 체크해 등록하세요.',
   'sched.registerSubmit': '{n}건 등록',
   'sched.registerNone': '고른 항목이 없습니다.',
+  'sched.registered': '등록됨',
 
   /* ── @일정 확인 카드 (S07 자연어 일정 관리) ── */
   'sint.command': '일정 관리',
@@ -1462,6 +1463,7 @@ const en = {
   'sched.registerHint': 'These are AI suggestions. Add only the ones you have checked.',
   'sched.registerSubmit': 'Add {n}',
   'sched.registerNone': 'Nothing selected.',
+  'sched.registered': 'Added',
 
   /* ── @schedule confirm card (S07) ── */
   'sint.command': 'Manage tasks',

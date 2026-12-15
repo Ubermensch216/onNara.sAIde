@@ -108,11 +108,24 @@ export function evidenceFound(evidence: string, source: string): boolean {
 
 export interface FoundDate { year?: number; month: number; day: number; text: string }
 
+/**
+ * 연도 자리: 네 자리, 따옴표 붙은 두 자리(’26.), 따옴표 없는 두 자리(26. 12. 14.).
+ *
+ * ★ 두 자리를 못 읽으면 "26. 12."를 26월 12일로 보고 통째로 버려, 기한이 "미정"으로 등록되고
+ *   달력에서 사라진다. 따옴표가 없는 두 자리는 20~49이고 월·일이 끝까지 갖춰진 경우만 연도로 본다 —
+ *   항목 번호("10. 1. 2.")나 버전 표기가 날짜가 되면 안 된다.
+ */
 const DATE_PATTERNS: RegExp[] = [
-  /(?:(\d{4})\s*[.\-/년]\s*)?(\d{1,2})\s*[.\-/월]\s*(\d{1,2})\s*[.일]?(?:\s*\([월화수목금토일]\))?/g,
+  /(?:(\d{4}|['’‘]\s?\d{2}|(?<![\d.])[2-4]\d(?=\s*\.\s*\d{1,2}\s*[.월]\s*\d{1,2}\s*[.일]))\s*[.\-/년]\s*)?(\d{1,2})\s*[.\-/월]\s*(\d{1,2})\s*[.일]?(?:\s*\([월화수목금토일]\))?/g,
 ];
 
-/** 공문식 날짜(2026. 9. 30.(수), 9월 30일, 2026-09-30)를 찾는다. */
+/** `’26`·`26` → 2026. 네 자리는 그대로 둔다. */
+function fullYear(written: string): number {
+  const digits = written.replace(/\D/g, '');
+  return digits.length === 2 ? 2000 + Number(digits) : Number(digits);
+}
+
+/** 공문식 날짜(2026. 9. 30.(수), ’26. 9. 30., 9월 30일, 2026-09-30)를 찾는다. */
 export function findDates(text: string): FoundDate[] {
   const found: FoundDate[] = [];
   for (const pattern of DATE_PATTERNS) {
@@ -123,7 +136,7 @@ export function findDates(text: string): FoundDate[] {
       // "1. 2." 같은 항목 번호를 날짜로 오인하지 않도록, 연도나 월·일 글자가 없으면 요일 괄호가 있어야 인정한다.
       const explicit = Boolean(match[1]) || /[월일]/.test(match[0]) || /\([월화수목금토일]\)/.test(match[0]);
       if (!explicit) continue;
-      found.push({ ...(match[1] ? { year: Number(match[1]) } : {}), month, day, text: match[0].trim() });
+      found.push({ ...(match[1] ? { year: fullYear(match[1]) } : {}), month, day, text: match[0].trim() });
     }
   }
   return found;

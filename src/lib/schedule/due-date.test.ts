@@ -50,6 +50,21 @@ describe('normalizeDueDate', () => {
     expect(normalizeDueDate('9월 30일 오후 2시', REPORT_DAY)?.time).toBe('14:00');
   });
 
+  it.each([
+    "'26. 12. 14.(월)까지",
+    '’26. 12. 14.(월)까지',
+    "'26.12.14.",
+    '’26년 12월 14일',
+    '26. 12. 14.(월)',
+    '26. 12. 14.',
+  ])('★ 연도를 두 자리로 적은 공문식 날짜를 읽는다: %s', text => {
+    expect(normalizeDueDate(text, REPORT_DAY)).toMatchObject({ date: '2026-12-14', yearInferred: false });
+  });
+
+  it.each(['10. 1. 2.', '192.168.10.12', '버전 10.0.26'])('두 자리 수로 시작해도 날짜가 아닌 것은 거른다: %s', text => {
+    expect(normalizeDueDate(text, REPORT_DAY)).toBeNull();
+  });
+
   it('항목 번호를 날짜로 오인하지 않는다', () => {
     // "1. 2." 같은 공문 항목 번호. findDates가 걸러 낸다.
     expect(normalizeDueDate('1. 2.', REPORT_DAY)).toBeNull();

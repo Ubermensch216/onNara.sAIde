@@ -58,6 +58,17 @@ describe('buildTaskCandidates', () => {
     expect(candidates[0]!.due?.date).toBe('2026-09-30');
   });
 
+  it('★ ’26. 12. 14.처럼 연도를 두 자리로 적은 기한도 후보에 붙는다 — 못 붙으면 달력에서 사라진다', () => {
+    const line = '제출기한: ’26. 12. 14.(월)까지';
+    const candidates = buildTaskCandidates(card({
+      actions: [{ task: '발표자료 제출', evidence: line }],
+      deadlines: [{ date: '’26. 12. 14.(월)', what: '발표자료 제출', evidence: line }],
+    }), line, REPORT_DAY);
+
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({ dueVerified: true, due: { date: '2026-12-14', yearInferred: false } });
+  });
+
   it('기한이 없는 할 일도 후보로 남는다 — 기한 미정으로 관리한다', () => {
     const candidates = buildTaskCandidates(card({
       actions: [{ task: '부서 의견 취합', evidence: '2. 부서 의견을 취합하여 회신하여 주시기 바랍니다.' }],
