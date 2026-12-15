@@ -24,6 +24,7 @@ import {
 } from './bubble-transform';
 import { copyDraftToClipboard } from './draft-format';
 import { isSameSpellText } from './spell-guard';
+import { computeTextDiff } from './text-diff';
 
 export interface SelectionBubbleOptions {
   onSendToSidecar?: (text: string) => void;
@@ -288,6 +289,20 @@ export function createSelectionBubble(
         padding: 8px;
         white-space: pre-wrap;
         user-select: text;
+      }
+      /* 맞춤법 검사에서 고친 곳 표시 */
+      .saide-diff-added {
+        background: #fde047;
+        color: #713f12;
+        font-weight: 700;
+        border-radius: 3px;
+        padding: 0 2px;
+        box-shadow: 0 0 0 1px #eab308;
+      }
+      .saide-diff-legend {
+        font-size: 10px;
+        color: #64748b;
+        margin-top: 4px;
       }
       .saide-preview-actions {
         display: flex;
@@ -568,6 +583,7 @@ export function createSelectionBubble(
           <span id="previewHint" style="font-size: 10px; color: #64748b;">원하는 적용 방식을 선택하세요</span>
         </div>
         <div class="saide-preview-body" id="previewContent"></div>
+        <div class="saide-diff-legend" id="previewLegend" style="display: none;"></div>
         <div class="saide-preview-actions">
           <div class="saide-preview-left-actions">
             <button type="button" class="saide-action-btn cancel" id="btnPreviewCancel">취소</button>
@@ -607,6 +623,7 @@ export function createSelectionBubble(
   const bubblePreview = wrapper.querySelector<HTMLElement>('#bubblePreview')!;
   const previewBadge = wrapper.querySelector<HTMLElement>('#previewBadge')!;
   const previewContent = wrapper.querySelector<HTMLElement>('#previewContent')!;
+  const previewLegend = wrapper.querySelector<HTMLElement>('#previewLegend')!;
   const previewHint = wrapper.querySelector<HTMLElement>('#previewHint')!;
   const previewApplyActions = wrapper.querySelector<HTMLElement>('#previewApplyActions')!;
   const btnPreviewApply = wrapper.querySelector<HTMLButtonElement>('#btnPreviewApply')!;
@@ -758,7 +775,7 @@ export function createSelectionBubble(
     }
   }
 
-  function showPreview(actionTitle: string, transformedText: string) {
+  function showPreview(actionTitle: string, transformedText: string, highlightAgainst?: string) {
     if (!currentSelection) return;
     setAiLoading(false);
 
@@ -770,7 +787,7 @@ export function createSelectionBubble(
       actionTitle,
     };
 
-    openPreviewCard(actionTitle, safeText, false);
+    openPreviewCard(actionTitle, safeText, false, highlightAgainst);
   }
 
   /** 고친 곳이 없을 때: 적용·복사할 것 없이 안내만 보여 준다. */
@@ -781,10 +798,40 @@ export function createSelectionBubble(
     openPreviewCard('✓ 맞춤법 검사 결과', '맞춤법 오류가 없습니다.', true);
   }
 
-  function openPreviewCard(title: string, body: string, noticeOnly: boolean) {
+  /** 고친 결과를 보여 줄 때 원문과 달라진 말을 노란색으로 표시한다. 본문 글자는 결과 그대로 두고, 바뀌기 전 말은 마우스를 올리면 보인다. */
+  function renderHighlightedPreview(original: string, fixed: string): number {
+    previewContent.textContent = '';
+    const doc = previewContent.ownerDocument;
+    const parts = computeTextDiff(original, fixed);
+    let changes = 0;
+    parts.forEach((part, index) => {
+      if (part.type === 'removed') return;
+      if (part.type === 'unchanged' || part.value.trim() === '') {
+        previewContent.appendChild(doc.createTextNode(part.value));
+        return;
+      }
+      const span = doc.createElement('span');
+      span.className = 'saide-diff-added';
+      span.textContent = part.value;
+      const before = parts[index - 1];
+      if (before?.type === 'removed') span.title = `원래: ${before.value}`;
+      previewContent.appendChild(span);
+      changes++;
+    });
+    return changes;
+  }
+
+  function openPreviewCard(title: string, body: string, noticeOnly: boolean, highlightAgainst?: string) {
     isNoticeOpen = noticeOnly;
     previewBadge.textContent = title;
-    previewContent.textContent = body;
+    previewLegend.style.display = 'none';
+    if (highlightAgainst !== undefined && !noticeOnly) {
+      const changes = renderHighlightedPreview(highlightAgainst, body);
+      previewLegend.textContent = `고친 곳 ${changes}군데 · 노란색으로 표시한 말이 고친 부분입니다(올려 보면 원래 말)`;
+      previewLegend.style.display = changes > 0 ? '' : 'none';
+    } else {
+      previewContent.textContent = body;
+    }
     previewHint.style.display = noticeOnly ? 'none' : '';
     previewApplyActions.style.display = noticeOnly ? 'none' : '';
     btnPreviewCopy.style.display = noticeOnly ? 'none' : '';
@@ -843,7 +890,7 @@ export function createSelectionBubble(
       const original = currentSelection.text;
       const fixed = await transformTextWithAI('spellcheck', original, abortController.signal, docContext);
       if (isSameSpellText(original, fixed)) showNoSpellingError();
-      else showPreview('✓ 맞춤법 검사 결과', fixed);
+      else showPreview('✓ 맞춤법 검사 결과', fixed, original);
     } catch (err: any) {
       if (err.name === 'AbortError') return;
       showPreview('오류 발생', `교정 실패: ${err.message}`);

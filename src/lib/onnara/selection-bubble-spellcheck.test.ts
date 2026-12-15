@@ -127,6 +127,20 @@ describe('selection-bubble 맞춤법 검사 결과', () => {
     expect(ta.value).toBe(fixed);
   });
 
+  it('고친 말은 노란색으로 표시하고 원래 말을 알려 준다', async () => {
+    const wrong = '지방정부의 AI 지반 행정 혁신';
+    const fixed = '지방정부의 AI 기반 행정 혁신';
+    await selectText(wrong);
+    await runSpellcheck(fixed);
+    expectResult(fixed);
+
+    const marks = Array.from(find('#previewContent').querySelectorAll<HTMLElement>('.saide-diff-added'));
+    expect(marks.map(m => m.textContent)).toEqual(['기반']);
+    expect(marks[0]!.title).toBe('원래: 지반');
+    expect(find('#previewLegend').style.display).toBe('');
+    expect(find('#previewLegend').textContent).toContain('1군데');
+  });
+
   it('안내 뒤에 다른 기능을 실행하면 적용 버튼이 다시 나온다', async () => {
     await selectText(SENTENCE);
     await runSpellcheck(SENTENCE);
