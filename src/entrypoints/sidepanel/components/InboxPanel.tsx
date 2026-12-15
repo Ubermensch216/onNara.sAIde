@@ -18,13 +18,14 @@ import type { ErrorPresentation } from '@/lib/errors/describe';
 import { requestAccessForError, requestAllUrls } from '@/lib/permissions';
 import {
   clearInboxError, clearInboxFocus, collectAndBrief, designateInbox, dismissDoc, dismissDocs,
-  groupDocs, loadInbox, openTaskDraft, pendingDocs, refinePendingInbox, useInbox, type TaskDraftSession,
+  groupDocs, loadInbox, openTaskDraft, pendingDocs, reclassifyInbox, useInbox, type TaskDraftSession,
 } from '@/lib/inbox/panel';
 import type { InboxCategory, InboxDoc } from '@/lib/inbox/types';
 import { ErrorBanner } from './ErrorBanner';
 import { InboxTaskDraft } from './InboxTaskDraft';
 import { InboxFeedback } from './InboxFeedback';
 import { loadFeedbackMap, type FeedbackVerdict } from '@/lib/feedback/store';
+import { hasMyWorkKeywords } from '@/lib/inbox/classify-rules';
 import { loadInboxFeedbackMap, type InboxFeedbackExample } from '@/lib/inbox/personalize';
 
 interface Props {
@@ -61,7 +62,12 @@ export function InboxPanel({ tab, settings, onOpenSchedule }: Props) {
     setExamples(nextExamples);
   };
 
-  useEffect(() => { void loadInbox().then(() => refinePendingInbox(settings)); }, []);
+  /** 내 업무 키워드 목록. 바뀌면(등록·삭제) 저장된 문서도 다시 분류한다. */
+  const keywordsKey = settings.briefingKeywords.join('\n');
+  const hasKeywords = hasMyWorkKeywords(settings.briefingKeywords);
+
+  // ★ 내 업무는 설정에 등록한 키워드로만 정한다. 패널을 열 때와 키워드가 바뀔 때 저장된 문서에 다시 적용한다.
+  useEffect(() => { void loadInbox().then(() => reclassifyInbox(settings.briefingKeywords)); }, [keywordsKey]);
   useEffect(() => { void refreshFeedback(); }, []);
 
   useEffect(() => {
@@ -195,6 +201,17 @@ export function InboxPanel({ tab, settings, onOpenSchedule }: Props) {
 
         {lastRun?.error && <p className="inbox-skipped">{t('inbox.skipped', { reason: lastRun.error })}</p>}
       </section>
+
+      {/* ★ 키워드를 등록하지 않았으면 어떤 문서도 `내 업무로 보임`이 되지 않는다. 그 사실과 해결 길을 먼저 알린다. */}
+      {!hasKeywords && (
+        <section className="inbox-setup inbox-keywords-empty" role="note">
+          <strong>{t('inbox.noKeywords')}</strong>
+          <p>{t('inbox.noKeywordsBody')}</p>
+          <button type="button" className="inbox-btn primary" onClick={() => chrome.runtime.openOptionsPage()}>
+            {t('inbox.noKeywordsAction')}
+          </button>
+        </section>
+      )}
 
       {loaded && !pending.length && (
         <section className="inbox-empty">

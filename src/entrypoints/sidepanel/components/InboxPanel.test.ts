@@ -69,6 +69,31 @@ it('브리핑 대상 지정이 권한으로 막히면 "권한 허용"이 본문 
   expect(useInbox.getState().error).toBeNull();
 });
 
+it('내 업무 키워드를 등록하지 않았으면 등록 안내와 설정 열기 단추가 보이고, 등록하면 사라진다', async () => {
+  const openOptionsPage = vi.fn();
+  vi.stubGlobal('chrome', {
+    runtime: { sendMessage: vi.fn(async () => ({ type: 'ACTIVE_TAB', tab: null })), openOptionsPage },
+    storage: { local: { get: vi.fn(async () => ({})), set: vi.fn(async () => undefined) } },
+  });
+  await act(() => root.render(createElement(InboxPanel, { tab, settings: DEFAULT_SETTINGS, onOpenSchedule: vi.fn() })));
+  await settle();
+  const note = document.querySelector('.inbox-keywords-empty')!;
+  expect(note.textContent).toContain('내 업무 키워드가 등록되지 않았습니다');
+  expect(note.textContent).toContain('단순 공람');
+
+  await act(async () => button('설정에서 키워드 등록').click());
+  expect(openOptionsPage).toHaveBeenCalledTimes(1);
+
+  // 한 글자 키워드는 판정에 쓰이지 않으므로 등록한 것으로 세지 않는다.
+  await act(() => root.render(createElement(InboxPanel, { tab, settings: { ...DEFAULT_SETTINGS, briefingKeywords: ['가'] }, onOpenSchedule: vi.fn() })));
+  await settle();
+  expect(document.querySelector('.inbox-keywords-empty')).not.toBeNull();
+
+  await act(() => root.render(createElement(InboxPanel, { tab, settings: { ...DEFAULT_SETTINGS, briefingKeywords: ['정산'] }, onOpenSchedule: vi.fn() })));
+  await settle();
+  expect(document.querySelector('.inbox-keywords-empty')).toBeNull();
+});
+
 /** 목록에서 읽은 문서 한 건. 본문은 아직 열지 않은 상태다. */
 function doc(): InboxDoc {
   return {

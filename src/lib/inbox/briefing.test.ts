@@ -63,6 +63,27 @@ it('관심 키워드가 있으면 내 업무로, 없으면 단순 공람으로 �
   expect(plan.briefed[0]!.reason).toContain('업무추진비');
 });
 
+it('내 업무 키워드를 등록하지 않았으면 어떤 문서도 내 업무로 분류하지 않는다', () => {
+  const rows = [
+    row({ title: '업무추진비 집행내역 알림' }),
+    row({ title: '정보화 예산 수요조사' }),
+    row({ title: '직원 동호회 활동 사진 공모' }),
+  ];
+  for (const classify of [{ now: NOW }, { now: NOW, interests: [] }, { now: NOW, interests: ['  ', '가'] }]) {
+    const plan = planBriefing(rows, [], options({ classify }));
+    expect(plan.briefed.map(doc => doc.category)).toEqual(['notice', 'notice', 'notice']);
+  }
+});
+
+it('내 업무 키워드는 제목과 부서에서 찾고, 이유에 등록한 키워드가 그대로 나온다', () => {
+  const plan = planBriefing([
+    row({ title: '일반 안내', department: '정보화담당관' }),
+    row({ title: '일반 안내', department: '총무과' }),
+  ], [], options({ classify: { now: NOW, interests: ['정보화'] } }));
+  expect(plan.briefed.map(doc => doc.category)).toEqual(['mine', 'notice']);
+  expect(plan.briefed[0]!.reason).toBe('내 업무 키워드 "정보화"');
+});
+
 it('조치를 요구하는 말만으로는 내 업무로 보지 않고 단순 공람으로 본다', () => {
   const plan = planBriefing([
     row({ title: '업무추진비 집행내역 회신 협조' }),

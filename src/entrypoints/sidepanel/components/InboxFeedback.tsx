@@ -34,10 +34,10 @@ export function InboxFeedback({ doc, settings, initial, example, onSaved }: Prop
         setVerdict(null);
       } else {
         if (category) {
-          await saveInboxFeedback(doc, category, next, settings);
+          await saveInboxFeedback(doc, category, next);
           await setInboxFeedbackCategory(doc, category);
         }
-        await recordFeedback({ kind: 'inbox-relevance', targetKey: doc.key, verdict: next, model: doc.classifier === 'model' ? settings.model : 'rule' });
+        await recordFeedback({ kind: 'inbox-relevance', targetKey: doc.key, verdict: next, model: 'rule' });
         setVerdict(next);
       }
       setCorrecting(false);

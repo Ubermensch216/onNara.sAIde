@@ -116,8 +116,7 @@ export function planBriefing(rows: InboxRow[], existing: InboxDoc[], options: Br
     }
 
     const verdict = matchScope(row, options.scope);
-    // ★ 범위 키워드는 곧 관심 키워드다. 사용자가 그 낱말을 등록한 이유가 "내 일이라서"인데,
-    //   범위 판정에만 쓰고 갈래 판정에서 빼면 걸러 낸 문서가 전부 '단순 공람'으로 떨어진다.
+    // ★ 범위 키워드와 내 업무 키워드는 설정의 같은 목록이다. 사용자가 등록한 낱말만 내 업무 판정에 쓴다.
     const rule = classifyByRules(row, {
       ...options.classify,
       interests: [...(options.classify?.interests ?? []), ...options.scope.keywords],

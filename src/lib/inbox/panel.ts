@@ -13,15 +13,14 @@ import { t } from '@/lib/i18n';
 import { isRestrictedUrl, sendToSW, type AppError, type SWToPanel, type TabSummary } from '@/lib/messaging/protocol';
 import { addTask } from '@/lib/schedule/store';
 import type { Settings } from '@/lib/storage/settings';
-import { briefingCount, type Briefing, type BriefingGroup } from './briefing';
-import { classifyWithModel } from './classify';
+import { briefingCount, type Briefing } from './briefing';
 import { loadInboxLocation, type InboxLocation } from './location';
 import { recordSkippedRun, runBriefing } from './run';
 import { lastInboxRun, listInboxDocs, patchInboxDoc } from './store';
 import { draftFromDoc, draftTasksFromBody, toNewTask, type TaskDraft } from './task-draft';
 import type { InboxCategory, InboxDoc, InboxRun, InboxTrigger } from './types';
-import { INBOX_CATEGORIES } from './types';
 import { classifyByRules } from './classify-rules';
+import { applyInboxFeedback } from './personalize';
 
 /**
  * `@브리핑` — 공유/공람을 수시로 확인하는 명령.
@@ -195,7 +194,6 @@ export async function collectAndBrief(
         useInbox.setState(state => state.briefing ? { briefing: { ...state.briefing, markedRead } } : {});
       }
     }).catch(() => undefined);
-    void refineInBackground(briefed, settings, serial);
     return briefed;
   } catch (error) {
     const appError: AppError = { code: 'UNKNOWN', message: error instanceof Error ? error.message : String(error) };
@@ -207,57 +205,7 @@ export async function collectAndBrief(
   }
 }
 
-/** 모델 보강을 기다리는 한도. 넘기면 규칙이 매긴 갈래가 그대로 남는다. */
-const REFINE_TIMEOUT_MS = 180_000;
-let refining: AbortController | null = null;
 let briefingSerial = 0;
-
-/**
- * 규칙이 매긴 갈래를 모델 판단으로 보강한다(M4). 브리핑을 낸 뒤 뒤에서 돈다.
- *
- * ★ **실패해도 브리핑은 그대로 있다.** Ollama가 꺼져 있거나 응답이 어긋나거나 늦으면 규칙 결과가
- *   남는다. 이 기능이 모델 없이 성립한다는 약속은 여기서도 지켜진다.
- *
- * ★ 모델 호출은 목록 전체에 1회다. 문서마다 부르면 20건에 몇 분이 걸린다.
- *
- * ★ 갈래 칸만 고친다. 기다리는 동안 사용자가 넘기거나 일정으로 옮긴 문서의 기록을
- *   브리핑 시점의 사본으로 덮어쓰면, 넘긴 카드가 되살아난다.
- */
-async function refineInBackground(briefing: Briefing, settings: Settings, serial: number): Promise<void> {
-  const docs = briefing.groups.flatMap(group => group.docs);
-  if (!docs.length) return;
-  refining?.abort();
-  const abort = new AbortController();
-  refining = abort;
-  const timer = setTimeout(() => abort.abort(), REFINE_TIMEOUT_MS);
-  try {
-    const next = await classifyWithModel(docs, settings, abort.signal);
-    if (abort.signal.aborted || serial !== briefingSerial) return;
-    const changed = next.filter((doc, index) => doc.category !== docs[index]!.category || doc.classifier !== docs[index]!.classifier);
-    if (!changed.length) return;
-    for (const doc of changed) {
-      if (abort.signal.aborted || serial !== briefingSerial) return;
-      if (useInbox.getState().docs.find(current => current.key === doc.key)?.classifier === 'feedback') continue;
-      await patchLocal(doc.key, { category: doc.category, reason: doc.reason, classifier: doc.classifier });
-    }
-    if (abort.signal.aborted || serial !== briefingSerial) return;
-    useInbox.setState(state => {
-      if (!state.briefing) return {};
-      const keys = new Set(briefing.groups.flatMap(group => group.docs.map(doc => doc.key)));
-      const current = state.docs.filter(doc => keys.has(doc.key) && !doc.dismissedAt);
-      const groups: BriefingGroup[] = INBOX_CATEGORIES
-        .filter(category => category !== 'filtered')
-        .map(category => ({ category, docs: current.filter(doc => doc.category === category) }))
-        .filter(group => group.docs.length > 0);
-      return { briefing: { ...state.briefing, groups } };
-    });
-  } catch {
-    // 모델을 부르지 못했거나 늦었다. 규칙이 매긴 갈래가 그대로 남는다.
-  } finally {
-    clearTimeout(timer);
-    if (refining === abort) refining = null;
-  }
-}
 
 /**
  * 열람 정책(`mark-read`)을 실행한다. 실제로 열람 처리된 문서 수를 돌려준다.
@@ -302,30 +250,28 @@ async function patchLocal(key: string, patch: Partial<InboxDoc>): Promise<void> 
   useInbox.setState(state => ({ docs: state.docs.map(doc => doc.key === key ? { ...doc, ...patch } : doc) }));
 }
 
-/** 알람으로 수집돼 규칙 분류만 남은 문서를 패널을 열었을 때 개인화 AI로 보강한다. */
-export async function refinePendingInbox(settings: Settings): Promise<void> {
-  const docs = pendingDocs(useInbox.getState().docs)
-    .filter(doc => doc.classifier === 'rule' && (doc.category === 'mine' || doc.category === 'notice'));
+let reclassifySerial = 0;
+
+/**
+ * 설정에 등록한 "내 업무 키워드"로 아직 처리하지 않은 문서를 다시 분류한다.
+ *
+ * ★ 키워드를 등록·삭제하면 이미 저장된 문서의 갈래도 따라 바뀐다. 등록한 것이 없으면 아무것도 `내 업무`가 아니다.
+ *   예전 판본이 AI 짐작으로 올려 둔 `내 업무`도 이때 걸러진다. 모델은 부르지 않는다.
+ *
+ * ★ 사용자가 그 사이에 직접 고친 문서는 덮어쓰지 않는다. 계산하는 동안 갈래가 바뀐 카드는 건너뛴다.
+ */
+export async function reclassifyInbox(keywords: readonly string[], now: Date = new Date()): Promise<void> {
+  const serial = ++reclassifySerial;
+  const docs = pendingDocs(useInbox.getState().docs);
   if (!docs.length) return;
-  refining?.abort();
-  const abort = new AbortController();
-  refining = abort;
-  const serial = ++briefingSerial;
-  const timer = setTimeout(() => abort.abort(), REFINE_TIMEOUT_MS);
-  try {
-    const next = await classifyWithModel(docs, settings, abort.signal);
-    if (abort.signal.aborted || serial !== briefingSerial) return;
-    for (const doc of next) {
-      if (abort.signal.aborted || serial !== briefingSerial) return;
-      const current = useInbox.getState().docs.find(row => row.key === doc.key);
-      if (!current || current.classifier === 'feedback' ||
-          (current.category === doc.category && current.classifier === doc.classifier)) continue;
-      await patchLocal(doc.key, { category: doc.category, reason: doc.reason, classifier: doc.classifier });
-    }
-  } catch { /* 모델을 못 쓰면 규칙 결과를 남긴다. */ }
-  finally {
-    clearTimeout(timer);
-    if (refining === abort) refining = null;
+  const next = await applyInboxFeedback(docs, keywords, now);
+  if (serial !== reclassifySerial) return;
+  for (const doc of next) {
+    const current = useInbox.getState().docs.find(row => row.key === doc.key);
+    const before = docs.find(row => row.key === doc.key);
+    if (!current || !before || current.category !== before.category || current.classifier !== before.classifier) continue;
+    if (current.category === doc.category && current.classifier === doc.classifier && current.reason === doc.reason) continue;
+    await patchLocal(doc.key, { category: doc.category, reason: doc.reason, classifier: doc.classifier });
   }
 }
 

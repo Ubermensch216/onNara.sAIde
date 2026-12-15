@@ -75,6 +75,13 @@ it('브리핑 설정의 손상된 값은 안전한 쪽으로 떨어진다', () =
   expect(next.briefingFields).toEqual(['title']);
 });
 
+it('내 업무 키워드에는 기본값이 없다 — 초기값·빈 설정·손상된 값 모두 빈 목록이다', () => {
+  expect(DEFAULT_SETTINGS.briefingKeywords).toEqual([]);
+  expect(normalizeSettings({}).briefingKeywords).toEqual([]);
+  expect(normalizeSettings({ briefingKeywords: 'budget' }).briefingKeywords).toEqual([]);
+  expect(normalizeSettings({ briefingKeywords: ['예산'] }).briefingKeywords).toEqual(['예산']);
+});
+
 it('대조할 칸을 모두 지운 설정은 받지 않는다', () => {
   // 대조할 칸이 없으면 모든 키워드가 빗나가, 사용자는 키워드를 잘못 적은 줄 알고 계속 고치게 된다.
   expect(normalizeSettings({ briefingFields: [] }).briefingFields).toEqual(DEFAULT_SETTINGS.briefingFields);

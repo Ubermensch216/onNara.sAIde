@@ -16,9 +16,12 @@ import { normalizeDueDate, parseReferenceDate, type TaskDue } from '@/lib/schedu
 import { daysUntil } from '@/lib/schedule/task';
 import type { InboxCategory, InboxRow } from './types';
 
+/** 키워드에 걸리지 않은 문서의 이유. 등록한 키워드가 없을 때도 같은 문장이다. */
+export const NO_KEYWORD_REASON = '등록한 내 업무 키워드에 걸리지 않았습니다';
+
 export interface ClassifyOptions {
   now?: Date;
-  /** '내 업무로 보임' 판정에 쓸 관심 키워드. 설정 키워드가 그대로 들어온다. */
+  /** '내 업무로 보임' 판정에 쓸 키워드. 설정에 등록한 "내 업무 키워드"가 그대로 들어온다. 비어 있으면 아무것도 내 업무가 아니다. */
   interests?: string[];
   /** 며칠 앞까지를 `기한 임박`으로 볼 것인가. */
   deadlineWithinDays?: number;
@@ -59,6 +62,31 @@ export function readTitleDue(row: InboxRow, now: Date): TaskDue | undefined {
   return normalizeDueDate(expandDeadlineNotation(row.title), reference) ?? undefined;
 }
 
+/** 키워드로 쓸 수 있는가. 한 글자는 변별력이 없어 목록 전체가 걸리므로 받지 않는다. */
+export function isUsableKeyword(keyword: string): boolean {
+  return normalizeForMatch(keyword).length >= 2;
+}
+
+/**
+ * 설정에 등록한 "내 업무 키워드"가 하나라도 있는가.
+ *
+ * ★ 화면이 "등록하세요" 안내를 띄울지 가르는 기준이다. 한 글자뿐인 키워드는 판정에 쓰이지 않으므로 없는 것으로 센다.
+ */
+export function hasMyWorkKeywords(keywords: readonly string[] | undefined): boolean {
+  return (keywords ?? []).some(isUsableKeyword);
+}
+
+/**
+ * 이 문서에서 걸린 "내 업무 키워드". 사용자가 설정에 등록한 낱말만 쓴다.
+ *
+ * ★ 내 업무 판정의 **유일한** 근거다. 기본 키워드도, 모델의 짐작도, 비슷한 제목의 학습도 없다.
+ *   등록한 것이 없으면 어떤 문서도 걸리지 않는다.
+ */
+export function findMyWorkKeyword(row: Pick<InboxRow, 'title' | 'department'>, keywords: readonly string[] | undefined): string | undefined {
+  const text = normalizeForMatch(`${row.title} ${row.department}`);
+  return (keywords ?? []).filter(isUsableKeyword).find(keyword => text.includes(normalizeForMatch(keyword)));
+}
+
 export function classifyByRules(row: InboxRow, options: ClassifyOptions = {}): RuleVerdict {
   const now = options.now ?? new Date();
   const within = options.deadlineWithinDays ?? 7;
@@ -74,11 +102,8 @@ export function classifyByRules(row: InboxRow, options: ClassifyOptions = {}): R
     }
   }
 
-  const text = normalizeForMatch(`${row.title} ${row.department}`);
-  const interest = (options.interests ?? [])
-    .filter(keyword => normalizeForMatch(keyword).length >= 2)
-    .find(keyword => text.includes(normalizeForMatch(keyword)));
-  if (interest) return { category: 'mine', reason: `관심 키워드 "${interest}"`, ...(due ? { due } : {}) };
+  const interest = findMyWorkKeyword(row, options.interests);
+  if (interest) return { category: 'mine', reason: `내 업무 키워드 "${interest}"`, ...(due ? { due } : {}) };
 
-  return { category: 'notice', reason: '기한·관심 키워드가 없습니다', ...(due ? { due } : {}) };
+  return { category: 'notice', reason: NO_KEYWORD_REASON, ...(due ? { due } : {}) };
 }

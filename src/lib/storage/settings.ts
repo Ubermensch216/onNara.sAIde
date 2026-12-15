@@ -141,7 +141,12 @@ export interface Settings {
 
   /** 브리핑 대상 범위. `keywords`면 아래 키워드에 걸리는 문서만 싣는다. */
   briefingScope: 'all' | 'keywords';
-  /** 포함 키워드. `all`에서도 '내 업무로 보임' 판정에 쓰인다. */
+  /**
+   * 내 업무 키워드. 이 목록에 있는 낱말이 제목·부서에 걸린 문서만 '내 업무로 보임'이다(`all`에서도).
+   *
+   * ★ **기본값은 비어 있다.** 등록한 것이 없으면 어떤 문서도 내 업무로 분류하지 않는다.
+   *   기본 키워드·AI의 짐작·비슷한 제목의 학습으로 내 업무를 정하지 않는다.
+   */
   briefingKeywords: string[];
   /** 제외 키워드. 범위와 무관하게 언제나 먼저 적용된다. */
   briefingExcludeKeywords: string[];
