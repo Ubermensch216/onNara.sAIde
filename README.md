@@ -3,6 +3,8 @@
 > **공문 열람의 패러다임을 바꿉니다 — 문서를 일일이 열어보지 않고 목록에서 바로 파악하고 처리하는 온나라 전용 Edge AI 사이드패널**  
 > 끝없는 새 창 띄우기와 첨부 다운로드의 반복에서 벗어나, 가장 스마트하고 안전한 업무 어시스턴트를 경험하세요.
 
+👉 **바로 설치해서 쓰려면:** [빠른 설치](#빠른-설치-다른-pc에-바로-설치하기) (빌드·Node.js 불필요)
+
 ![온나라 sAIde 핵심 기능 인포그래픽](docs/infographic.png)
 
 ---
@@ -115,16 +117,60 @@
 
 ## 설치 및 빠른 시작 가이드
 
-온나라 sAIde를 개발 환경 또는 업무 PC에서 구동하는 단계별 안내입니다.
+업무 PC에 설치해 쓰려면 **빠른 설치**만 따라 하면 됩니다. 소스를 고치거나 직접 빌드할 때만 [개발자용 안내](#개발자용-소스에서-직접-빌드)를 보세요.
 
-### 1. 사전 요구사항
+### 빠른 설치 (다른 PC에 바로 설치하기)
+
+**준비물:** Microsoft Edge 116 이상, 인터넷 연결, 온나라 2.0 계정. Node.js와 소스코드는 필요 없습니다.
+
+#### ① 확장 설치
+
+1. [onnara-saide-0.1.0-edge.zip](release/2026-12-15/onnara-saide-0.1.0-edge.zip)을 내려받습니다.
+2. `C:\onNara.sAIde`처럼 **계속 둘 폴더**에 압축을 풉니다. 이 폴더를 지우면 확장과 저장 데이터가 함께 사라집니다.
+3. Edge 주소창에 `edge://extensions`를 입력하고 **개발자 모드**를 켭니다.
+4. **압축 해제된 확장 로드**를 눌러, `manifest.json`이 바로 보이는 폴더를 선택합니다.
+5. 도구 모음에 아이콘을 고정하고 클릭(또는 `Alt+Shift+A`)해 사이드패널을 엽니다.
+
+#### ② AI 기능 준비 (처음 한 번)
+
+1. [Ollama](https://ollama.com)를 설치합니다.
+2. PowerShell에서 확장의 접속을 허용합니다.
+
+   ```powershell
+   [Environment]::SetEnvironmentVariable('OLLAMA_ORIGINS','chrome-extension://*','User')
+   ```
+
+3. Ollama를 트레이에서 **완전히 종료**하고 다시 실행합니다.
+4. 모델 두 개를 받습니다. 합쳐서 수 GB라 시간이 걸립니다.
+
+   ```powershell
+   ollama pull gemma4:e2b
+   ```
+
+   ```powershell
+   ollama pull bge-m3:latest
+   ```
+
+#### ③ 마무리 확인
+
+* 확장 설정에서 **연결 확인**을 눌러 봅니다.
+* 이미 열어 둔 온나라 탭은 새로고침합니다.
+* 온나라 주소의 **팝업을 허용**합니다.
+
+> * Ollama가 없어도 패널은 열리고 첨부 다운로드 같은 기능은 쓸 수 있지만, 요약·업무계획·초안 작성 같은 AI 기능은 동작하지 않습니다.
+> * **인터넷이 안 되는 PC**는 Ollama 설치 파일, 확장 ZIP, 모델 폴더(`%USERPROFILE%\.ollama\models`)를 다른 PC에서 옮겨 와야 합니다. 모델 폴더를 복사하면 ②의 4번은 건너뜁니다.
+> * 기관 PC에서 Ollama 설치나 개발자 모드가 막혀 있으면 정보보안 담당자의 승인을 받으세요.
+
+### 개발자용: 소스에서 직접 빌드
+
+#### 1. 사전 요구사항
 
 1. **Microsoft Edge** 브라우저 (Chromium 기반)
 2. **Node.js** 24.x 이상 및 **npm** 11.x 이상
 3. **Ollama** (0.34.1 이상 권장)
    * 공식 웹사이트([ollama.ai](https://ollama.ai))에서 다운로드 및 설치
 
-### 2. Ollama 모델 다운로드 및 실행
+#### 2. Ollama 모델 다운로드 및 실행
 
 터미널(PowerShell 또는 명령 프롬프트)에서 기본 대화 모델과 임베딩 모델을 내려받습니다.
 
@@ -143,7 +189,7 @@ ollama list
 > 브라우저 확장에서 로컬 Ollama에 접근하려면 Ollama 환경 변수에 확장의 Origin을 허용해야 합니다.  
 > Windows 환경 변수에서 `OLLAMA_ORIGINS`를 `chrome-extension://*`로 설정한 후 Ollama 서비스를 재시작해 주세요.
 
-### 3. 저장소 복제 및 의존성 설치
+#### 3. 저장소 복제 및 의존성 설치
 
 ```powershell
 # 1. 의존성 설치
@@ -157,7 +203,7 @@ npm run compile
 npm test
 ```
 
-### 4. 프로덕션 빌드 및 Edge 브라우저에 확장 로드
+#### 4. 프로덕션 빌드 및 Edge 브라우저에 확장 로드
 
 ```powershell
 # 1. Edge MV3용 번들 빌드
@@ -169,7 +215,7 @@ npm run verify
 
 빌드가 완료되면 프로젝트 루트의 `.output/edge-mv3` 디렉터리에 배포 가능한 확장 패키지가 생성됩니다.
 
-#### Microsoft Edge 브라우저에 등록하는 절차:
+##### Microsoft Edge 브라우저에 등록하는 절차:
 1. Microsoft Edge 브라우저를 열고 주소창에 `edge://extensions`를 입력합니다.
 2. 좌측 하단(또는 상단)의 **개발자 모드(Developer mode)** 토글 스위치를 켭니다.
 3. 상단에 나타난 **압축 해제된 확장 로드(Load unpacked)** 버튼을 클릭합니다.
