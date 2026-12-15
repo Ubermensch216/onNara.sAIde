@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { guardSpellcheckResult, normalizeSpellText } from './spell-guard';
+import { guardSpellcheckResult, isSameSpellText, normalizeSpellText } from './spell-guard';
 import { composeFromSegments, computeDiffSegments } from './text-diff';
 
 const ORIGINAL = [
@@ -40,6 +40,40 @@ describe('guardSpellcheckResult (맞춤법 교정 결과 보호)', () => {
   it('조합형 한글·보이지 않는 문자는 정규화해 같은 글자를 교정으로 보지 않는다', () => {
     const nfd = '감동과'.normalize('NFD') + '​';
     expect(normalizeSpellText(nfd)).toBe('감동과');
+  });
+});
+
+describe('isSameSpellText (고칠 것이 없는지 판정)', () => {
+  const SENTENCE = '연말정산 업무의 정확성과 신속성을 확보하여 행정 서비스의 질적 수준을 제고하고자 함.';
+
+  it('완전히 같으면 같은 글이다', () => {
+    expect(isSameSpellText(SENTENCE, SENTENCE)).toBe(true);
+  });
+
+  it('앞뒤 공백·빈 줄 차이는 무시한다', () => {
+    expect(isSameSpellText(SENTENCE, `\n  ${SENTENCE}  \n`)).toBe(true);
+  });
+
+  it('줄바꿈 자리는 낱말 중간이든 낱말 사이든 무시한다', () => {
+    const wrapped = SENTENCE.replace('연말정산', '연\r\n말정산').replace('행정 서비스', '행정 \n  서비스');
+    expect(isSameSpellText(wrapped, SENTENCE)).toBe(true);
+    expect(isSameSpellText(SENTENCE, wrapped)).toBe(true);
+    expect(isSameSpellText(SENTENCE.replace('행정 서비스', '행정\n서비스'), SENTENCE)).toBe(true);
+  });
+
+  it('조합형 한글·특수 공백 차이는 무시한다', () => {
+    expect(isSameSpellText(SENTENCE.normalize('NFD'), SENTENCE.replace(' ', ' '))).toBe(true);
+  });
+
+  it('띄어쓰기 교정은 다른 글이다', () => {
+    expect(isSameSpellText('오후 7시 부터 운영함.', '오후 7시부터 운영함.')).toBe(false);
+    expect(isSameSpellText('참여할수 있음.', '참여할 수 있음.')).toBe(false);
+    expect(isSameSpellText('행사를  개최함.', '행사를 개최함.')).toBe(false);
+  });
+
+  it('글자·문장부호 교정은 다른 글이다', () => {
+    expect(isSameSpellText('감똥을 제공함.', '감동을 제공함.')).toBe(false);
+    expect(isSameSpellText('개최함', '개최함.')).toBe(false);
   });
 });
 

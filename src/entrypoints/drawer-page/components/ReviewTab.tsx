@@ -16,7 +16,7 @@ import {
   type DiffPart,
   type DiffSegment,
 } from '@/lib/onnara/text-diff';
-import { guardSpellcheckResult, normalizeSpellText } from '@/lib/onnara/spell-guard';
+import { guardSpellcheckResult, isSameSpellText, normalizeSpellText } from '@/lib/onnara/spell-guard';
 import { applyContextFixes } from '@/lib/onnara/context-spell';
 import { cleanAdminDraft } from '@/lib/onnara/draft-cleaner';
 import { messageOrigin, validatePostMessageEvent } from '@/lib/messaging/draft-protocol';
@@ -57,6 +57,8 @@ export function ReviewTab({
   const [bodySource, setBodySource] = useState<string>('');
   const [spellCheckedTitle, setSpellCheckedTitle] = useState<string>('');
   const [spellCheckedText, setSpellCheckedText] = useState<string>('');
+  // 고칠 곳이 없다고 판정한 원문. 입력이 그대로일 때만 '오류 없음'을 보여 준다.
+  const [noErrorFor, setNoErrorFor] = useState<{ title: string; body: string } | null>(null);
   // 사용자가 '×'로 제외한 교정 항목(번호). 제외한 항목은 원문 그대로 반영된다.
   const [excludedTitle, setExcludedTitle] = useState<ReadonlySet<number>>(() => new Set());
   const [excludedBody, setExcludedBody] = useState<ReadonlySet<number>>(() => new Set());
@@ -74,6 +76,7 @@ export function ReviewTab({
   const [selectedBlockText, setSelectedBlockText] = useState<string>('');
   const [isFetchingSelection, setIsFetchingSelection] = useState<boolean>(false);
   const [blockResult, setBlockResult] = useState<string>('');
+  const [blockNoErrorFor, setBlockNoErrorFor] = useState<string | null>(null);
   const [blockActionTitle, setBlockActionTitle] = useState<string>('');
   const [isTransformingBlock, setIsTransformingBlock] = useState<boolean>(false);
   const [blockError, setBlockError] = useState<string | null>(null);
@@ -232,6 +235,7 @@ export function ReviewTab({
 
     setIsCheckingSpell(true);
     setSpellCheckError(null);
+    setNoErrorFor(null);
 
     try {
       // 제목과 본문을 따로 교정한다. 본문이 긴 경우에도 안정적이도록 문서 맥락과 함께 전달
@@ -240,25 +244,37 @@ export function ReviewTab({
         bodyContext: textToProcess.slice(0, 1500),
       };
 
+      let fixedTitle = '';
+      let fixedBody = '';
+
       if (titleToProcess) {
         const titleResult = await transformTextWithAI('spellcheck', titleToProcess, abort.signal, context);
         // 제목은 한 줄이다. 줄바꿈이 섞여 나오면 한 줄로 합친다.
         const oneLine = cleanAdminDraft(titleResult).replace(/\s*\n+\s*/g, ' ').trim();
         // 줄 보호(spell-guard)가 AI 교정 줄을 버리고 원문으로 되돌린 경우에도 문맥 혼동어 교정은 남도록, 보호 뒤에 한 번 더 적용한다.
-        setSpellCheckedTitle(applyContextFixes(guardSpellcheckResult(normalizeSpellText(titleToProcess), oneLine)));
-      } else {
-        setSpellCheckedTitle('');
+        fixedTitle = applyContextFixes(guardSpellcheckResult(normalizeSpellText(titleToProcess), oneLine));
       }
+      const titleClean = !titleToProcess || isSameSpellText(titleToProcess, fixedTitle);
+      // 본문 검사를 기다리는 동안에도 고친 제목은 먼저 보여 준다.
+      setSpellCheckedTitle(titleClean ? '' : fixedTitle);
 
       if (textToProcess) {
         const result = await transformTextWithAI('spellcheck', textToProcess, abort.signal, context);
         // ★ 맞춤법 검사는 글자만 고친다. AI가 소제목·항목 기호·줄을 지우거나 덧붙여도
         //   원문 줄 구성에 맞춰 되돌린다(spell-guard).
-        setSpellCheckedText(applyContextFixes(guardSpellcheckResult(normalizeSpellText(textToProcess), cleanAdminDraft(result))));
-      } else {
-        setSpellCheckedText('');
+        fixedBody = applyContextFixes(guardSpellcheckResult(normalizeSpellText(textToProcess), cleanAdminDraft(result)));
       }
 
+      if (titleClean && (!textToProcess || isSameSpellText(textToProcess, fixedBody))) {
+        setSpellCheckedTitle('');
+        setSpellCheckedText('');
+        setNoErrorFor({ title: normalizeSpellText(titleToProcess), body: normalizeSpellText(textToProcess) });
+        showToast('맞춤법 오류가 없습니다.');
+        return;
+      }
+
+      setSpellCheckedTitle(fixedTitle);
+      setSpellCheckedText(fixedBody);
       setSpellViewMode('diff');
       showToast('제목·본문 맞춤법 및 띄어쓰기 교정이 완료되었습니다.');
     } catch (err: any) {
@@ -341,6 +357,7 @@ export function ReviewTab({
     setIsTransformingBlock(true);
     setBlockError(null);
     setBlockActionTitle(title);
+    setBlockNoErrorFor(null);
 
     try {
       const result = await transformTextWithAI(
@@ -354,6 +371,12 @@ export function ReviewTab({
       );
 
       const cleaned = cleanAdminDraft(result);
+      if (action === 'spellcheck' && isSameSpellText(textToProcess, cleaned)) {
+        setBlockResult('');
+        setBlockNoErrorFor(textToProcess);
+        showToast('맞춤법 오류가 없습니다.');
+        return;
+      }
       setBlockResult(cleaned);
       setBlockViewMode('diff');
       showToast(`'${title}' 처리가 완료되었습니다.`);
@@ -515,6 +538,23 @@ export function ReviewTab({
       </div>
     );
   };
+
+  // 고칠 곳이 없을 때: 비교·복사·반영할 것 없이 안내만 보여 준다.
+  const renderNoErrorNotice = (onClose: () => void) => (
+    <div role="status" className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs flex items-center justify-between gap-2">
+      <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800">
+        <MaterialIcon name="check" size={16} />
+        <span>맞춤법 오류가 없습니다.</span>
+      </div>
+      <button
+        type="button"
+        onClick={onClose}
+        className="px-2.5 py-1.5 text-xs text-slate-500 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+      >
+        닫기
+      </button>
+    </div>
+  );
 
   return (
     // ★ 드로어 헤더·탭 아래 남은 높이만 차지해야 한다. h-full이면 헤더·탭 높이만큼 아래가 잘려
@@ -681,6 +721,9 @@ export function ReviewTab({
                 </div>
               )}
             </div>
+
+            {!spellCheckedText && !spellCheckedTitle && noErrorFor?.title === baseTitle && noErrorFor.body === baseBody &&
+              renderNoErrorNotice(() => setNoErrorFor(null))}
 
             {/* 맞춤법 검사 결과 카드 */}
             {(spellCheckedText || spellCheckedTitle) && (
@@ -1028,6 +1071,9 @@ export function ReviewTab({
                 </div>
               )}
             </div>
+
+            {!blockResult && blockNoErrorFor === selectedBlockText.trim() &&
+              renderNoErrorNotice(() => setBlockNoErrorFor(null))}
 
             {/* 블럭 변환 결과 카드 */}
             {blockResult && (

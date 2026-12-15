@@ -53,6 +53,35 @@ export function lineSimilarity(a: string, b: string): number {
 
 const MATCH_THRESHOLD = 0.5;
 
+/** 글자 목록과 글자 사이 공백으로 나눈다. gaps[i]는 chars[i]와 chars[i + 1] 사이의 공백이다. */
+function splitGaps(text: string): { chars: string; gaps: string[] } {
+  const parts = normalizeSpellText(text).trim().split(/(\s+)/);
+  let chars = '';
+  const gaps: string[] = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const word = Array.from(parts[i]!);
+    if (i > 0) gaps.push(parts[i - 1]!);
+    for (let k = 1; k < word.length; k++) gaps.push('');
+    chars += parts[i]!;
+  }
+  return { chars, gaps };
+}
+
+/**
+ * 교정 결과가 원문과 사실상 같은지(고칠 것이 없는지) 판정한다.
+ * 앞뒤 공백과 줄바꿈은 선택·모델 출력 과정에서 생기는 차이라 무시한다.
+ * 줄바꿈이 있던 자리는 붙여 쓰든 띄어 쓰든 같은 것으로 보고, 줄 안의 띄어쓰기 차이는 교정으로 본다.
+ */
+export function isSameSpellText(original: string, corrected: string): boolean {
+  const a = splitGaps(original);
+  const b = splitGaps(corrected);
+  if (a.chars !== b.chars) return false;
+  return a.gaps.every((gap, i) => {
+    const other = b.gaps[i]!;
+    return gap === other || gap.includes('\n') || other.includes('\n');
+  });
+}
+
 /** 원문 줄 하나에 교정 줄을 맞춰 넣는다. 받아들일 수 없으면 원문 줄을 돌려준다. */
 function mergeLine(original: string, corrected: string): string {
   const origPrefix = original.match(LINE_PREFIX)?.[0] ?? '';

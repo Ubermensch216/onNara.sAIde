@@ -168,7 +168,9 @@ export async function captureWebHwpSelection(
   doc: Document = document,
   mousePos?: { clientX: number; clientY: number },
   targetEl?: HTMLElement | null,
-  fallbackRect?: DOMRect | null
+  fallbackRect?: DOMRect | null,
+  /** 그사이 타이핑이 시작되는 등 결과가 필요 없어졌는지. 그러면 편집기를 다시 부르지 않는다. */
+  isStale?: () => boolean
 ): Promise<SelectionInfo | null> {
   // 문서카드 화면이면 무시
   if (isDraftCardScreen(doc)) {
@@ -189,6 +191,7 @@ export async function captureWebHwpSelection(
     let text = await getViaMainWorldHwpSelection(doc);
     if (!text || text.trim().length < 2) {
       await new Promise(r => setTimeout(r, 80));
+      if (isStale?.()) return null;
       text = await getViaMainWorldHwpSelection(doc);
     }
     if (text && text.trim().length >= 2) {

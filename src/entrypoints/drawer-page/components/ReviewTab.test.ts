@@ -341,6 +341,77 @@ describe('ReviewTab (문장 다듬기 탭) 컴포넌트 검증', () => {
     }
   });
 
+  const receive = async (data: Record<string, unknown>) => {
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data, origin: window.location.origin, source: window.parent }));
+    });
+    await settle();
+  };
+  const click = async (label: string) => {
+    await act(async () => [...document.querySelectorAll('button')].find((b) => b.textContent?.includes(label))?.click());
+    await settle();
+  };
+  const notice = () => document.querySelector('[role="status"]');
+
+  it('제목·본문에 고칠 곳이 없으면 비교·반영 없이 오류 없음만 알린다', async () => {
+    const toast = vi.fn();
+    await act(() => root.render(createElement(ReviewTab, { settings: DEFAULT_SETTINGS, onShowToast: toast })));
+    await settle();
+    await receive({ type: 'DRAFT_BODY_TEXT_RESPONSE', title: '업무 알림', text: '가. 바른 문장임.\n나. 다음 문장임.' });
+    await click('맞춤법 검사 실행');
+
+    expect(notice()?.textContent).toContain('맞춤법 오류가 없습니다.');
+    expect(document.body.textContent).not.toContain('교정 결과');
+    expect(document.body.textContent).not.toContain('기안기 본문에 반영');
+    expect(toast).toHaveBeenLastCalledWith('맞춤법 오류가 없습니다.');
+
+    await click('닫기');
+    expect(notice()).toBeNull();
+  });
+
+  it('원문이 바뀌면 이전의 오류 없음 안내는 사라진다', async () => {
+    await act(() => root.render(createElement(ReviewTab, { settings: DEFAULT_SETTINGS })));
+    await settle();
+    await receive({ type: 'DRAFT_BODY_TEXT_RESPONSE', text: '바른 문장임.' });
+    await click('맞춤법 검사 실행');
+    expect(notice()).not.toBeNull();
+
+    await receive({ type: 'DRAFT_BODY_TEXT_RESPONSE', text: '새로 불러온 문장임.' });
+    expect(notice()).toBeNull();
+  });
+
+  it('본문은 맞고 제목만 틀리면 기존처럼 교정 결과를 보여 준다', async () => {
+    await act(() => root.render(createElement(ReviewTab, { settings: DEFAULT_SETTINGS })));
+    await settle();
+    await receive({ type: 'DRAFT_BODY_TEXT_RESPONSE', title: '업무계획 알림 입니다', text: '바른 문장임.' });
+    await click('맞춤법 검사 실행');
+
+    expect(notice()).toBeNull();
+    expect(document.body.textContent).toContain('교정 결과');
+    expect(document.body.textContent).toContain('교정 1건');
+  });
+
+  it('블럭 메뉴의 맞춤법 검사도 고칠 곳이 없으면 오류 없음만 알리고 이전 결과를 지운다', async () => {
+    await act(() => root.render(createElement(ReviewTab, { settings: DEFAULT_SETTINGS })));
+    await settle();
+    await click('블럭 메뉴');
+
+    await receive({ type: 'DRAFT_SELECTION_TEXT_RESPONSE', text: '틀린 문장임.' });
+    await click('선택 문장 맞춤법');
+    expect(notice()).toBeNull();
+    expect(document.body.textContent).toContain('선택 영역에 즉시 반영');
+
+    await receive({ type: 'DRAFT_SELECTION_TEXT_RESPONSE', text: '바른 문장임.' });
+    await click('선택 문장 맞춤법');
+    expect(notice()?.textContent).toContain('맞춤법 오류가 없습니다.');
+    expect(document.body.textContent).not.toContain('선택 영역에 즉시 반영');
+
+    // 다듬기는 결과가 원문과 같아도 기존처럼 결과 카드를 보여 준다.
+    await click('간결하게');
+    expect(notice()).toBeNull();
+    expect(document.body.textContent).toContain('선택 영역에 즉시 반영');
+  });
+
   it('블럭 메뉴 서브탭으로 전환하면 6대 문장 다듬기, 개인정보 마스킹, 번호 매기기 도구가 제공된다', async () => {
     await act(() =>
       root.render(

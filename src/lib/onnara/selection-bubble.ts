@@ -23,6 +23,7 @@ import {
   type TransformAction,
 } from './bubble-transform';
 import { copyDraftToClipboard } from './draft-format';
+import { isSameSpellText } from './spell-guard';
 
 export interface SelectionBubbleOptions {
   onSendToSidecar?: (text: string) => void;
@@ -73,8 +74,14 @@ export function createSelectionBubble(
   let isDropdownOpen = false;
   let isLoading = false;
   let pendingResult: { original: string; transformed: string; actionTitle: string } | null = null;
+  /** 적용할 것이 없는 안내 카드("맞춤법 오류가 없습니다")가 열려 있는지 */
+  let isNoticeOpen = false;
   let abortController: AbortController | null = null;
   let isApplying = false;
+  /** 타이핑할 때마다 올려, 예약됐거나 진행 중인 편집기 선택 읽기를 버린다 */
+  let typingEpoch = 0;
+  /** 한글 등 IME 조합 중인지 (compositionstart ~ compositionend) */
+  let isComposingText = false;
 
   // 1. 내부 마크업 생성
   wrapper.innerHTML = `
@@ -558,7 +565,7 @@ export function createSelectionBubble(
       <div class="saide-preview-card" id="bubblePreview" style="display: none;">
         <div class="saide-preview-header">
           <span class="saide-preview-badge" id="previewBadge">맞춤법 검사 결과</span>
-          <span style="font-size: 10px; color: #64748b;">원하는 적용 방식을 선택하세요</span>
+          <span id="previewHint" style="font-size: 10px; color: #64748b;">원하는 적용 방식을 선택하세요</span>
         </div>
         <div class="saide-preview-body" id="previewContent"></div>
         <div class="saide-preview-actions">
@@ -566,7 +573,7 @@ export function createSelectionBubble(
             <button type="button" class="saide-action-btn cancel" id="btnPreviewCancel">취소</button>
             <button type="button" class="saide-action-btn copy" id="btnPreviewCopy">${materialIcon('article', 13)} 복사</button>
           </div>
-          <div class="saide-preview-right-actions">
+          <div class="saide-preview-right-actions" id="previewApplyActions">
             <button type="button" class="saide-action-btn insert-mode" id="btnPreviewInsertBefore" title="선택한 블럭 시작 부분에 추가">
               ${materialIcon('arrow_back', 13)} 앞에 삽입
             </button>
@@ -600,6 +607,8 @@ export function createSelectionBubble(
   const bubblePreview = wrapper.querySelector<HTMLElement>('#bubblePreview')!;
   const previewBadge = wrapper.querySelector<HTMLElement>('#previewBadge')!;
   const previewContent = wrapper.querySelector<HTMLElement>('#previewContent')!;
+  const previewHint = wrapper.querySelector<HTMLElement>('#previewHint')!;
+  const previewApplyActions = wrapper.querySelector<HTMLElement>('#previewApplyActions')!;
   const btnPreviewApply = wrapper.querySelector<HTMLButtonElement>('#btnPreviewApply')!;
   const btnPreviewInsertBefore = wrapper.querySelector<HTMLButtonElement>('#btnPreviewInsertBefore')!;
   const btnPreviewInsertAfter = wrapper.querySelector<HTMLButtonElement>('#btnPreviewInsertAfter')!;
@@ -678,6 +687,7 @@ export function createSelectionBubble(
   function setAiLoading(loading: boolean, text?: string, activeBtn?: HTMLElement | null, subTitle?: string) {
     isLoading = loading;
     if (loading) {
+      isNoticeOpen = false;
       bubbleBar.classList.add('is-ai-working');
       if (activeBtn) {
         activeBtn.classList.add('is-ai-active');
@@ -705,6 +715,7 @@ export function createSelectionBubble(
   function hidePreviewAndLoading() {
     setAiLoading(false);
     pendingResult = null;
+    isNoticeOpen = false;
     isApplying = false;
     bubblePreview.style.display = 'none';
     if (abortController) {
@@ -759,8 +770,25 @@ export function createSelectionBubble(
       actionTitle,
     };
 
-    previewBadge.textContent = actionTitle;
-    previewContent.textContent = safeText;
+    openPreviewCard(actionTitle, safeText, false);
+  }
+
+  /** 고친 곳이 없을 때: 적용·복사할 것 없이 안내만 보여 준다. */
+  function showNoSpellingError() {
+    if (!currentSelection) return;
+    setAiLoading(false);
+    pendingResult = null;
+    openPreviewCard('✓ 맞춤법 검사 결과', '맞춤법 오류가 없습니다.', true);
+  }
+
+  function openPreviewCard(title: string, body: string, noticeOnly: boolean) {
+    isNoticeOpen = noticeOnly;
+    previewBadge.textContent = title;
+    previewContent.textContent = body;
+    previewHint.style.display = noticeOnly ? 'none' : '';
+    previewApplyActions.style.display = noticeOnly ? 'none' : '';
+    btnPreviewCopy.style.display = noticeOnly ? 'none' : '';
+    btnPreviewCancel.textContent = noticeOnly ? '닫기' : '취소';
     bubblePreview.style.display = 'block';
 
     clampBubbleToViewport();
@@ -812,8 +840,10 @@ export function createSelectionBubble(
 
     try {
       const docContext = currentSelection.ownerDoc ? extractDocumentContext(currentSelection.ownerDoc) : undefined;
-      const fixed = await transformTextWithAI('spellcheck', currentSelection.text, abortController.signal, docContext);
-      showPreview('✓ 맞춤법 검사 결과', fixed);
+      const original = currentSelection.text;
+      const fixed = await transformTextWithAI('spellcheck', original, abortController.signal, docContext);
+      if (isSameSpellText(original, fixed)) showNoSpellingError();
+      else showPreview('✓ 맞춤법 검사 결과', fixed);
     } catch (err: any) {
       if (err.name === 'AbortError') return;
       showPreview('오류 발생', `교정 실패: ${err.message}`);
@@ -959,8 +989,23 @@ export function createSelectionBubble(
   // 7. 문서 이벤트 바인딩 함수
   function bindEvents(doc: Document): () => void {
     let timer: any = null;
+    // ★ 편집기 선택 읽기(HwpCtrl GetTextFile)는 조합 중인 글자를 확정시켜 "옌"이 "예ㄴ"이 된다.
+    //   그래서 블럭을 지정할 수 있는 조작이 있었을 때만 읽는다. 값은 그 조작 시점의 typingEpoch다.
+    let gestureEpoch = -1;
+    let keyboardSelecting = false;
+    let blockMode = false; // 한글의 F3·F5 블록 지정: 이때는 Shift 없는 화살표도 블럭을 넓힌다
 
     const MODIFIER_KEYS = new Set(['Alt', 'Control', 'Shift', 'Meta', 'AltGraph', 'CapsLock', 'Tab']);
+    const NAV_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
+    const isImeKey = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
+
+    const isInsideBubble = (e: Event) => {
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      const target = e.target as Node | null;
+      return Boolean(target?.nodeType && wrapper.contains(target))
+        || path.includes(wrapper)
+        || path.some((item: any) => Boolean(item?.nodeType && wrapper.contains(item as Node)));
+    };
 
     const recordPointerCoords = (e: MouseEvent | PointerEvent) => {
       if (typeof e.clientX === 'number' && typeof e.clientY === 'number' && (e.clientX > 0 || e.clientY > 0)) {
@@ -970,6 +1015,8 @@ export function createSelectionBubble(
 
     const handleSelectionChange = (e?: Event) => {
       if (isLoading) return; // 로딩 중에는 선택 변경으로 닫히지 않음
+      // IME 조합 중에는 아무것도 하지 않는다. 조합 중의 Shift(ㅖ, ㅆ) 떼기도 여기서 걸러진다.
+      if (isComposingText || (e?.type === 'keyup' && isImeKey(e as KeyboardEvent))) return;
 
       // 1. 키보드 액션인 경우:
       // Alt, Control, Shift 등 수식키를 단독으로 누르거나 뗐을 때:
@@ -987,30 +1034,27 @@ export function createSelectionBubble(
       }
 
       // 버블 메뉴 내부 클릭(문장 다듬기 드롭다운 등)이면 선택 변경 처리 건너뜀
-      if (e) {
-        const path = typeof (e as any).composedPath === 'function' ? (e as any).composedPath() : [];
-        const evtTarget = e.target as Node | null;
-        if (
-          (evtTarget && wrapper.contains(evtTarget)) ||
-          path.includes(wrapper) ||
-          path.some((item: any) => Boolean(item?.nodeType && wrapper.contains(item as Node)))
-        ) {
-          return;
-        }
-      }
+      if (e && isInsideBubble(e)) return;
 
       // 드롭다운이 열려 있거나 프리뷰/로딩 UI가 활성 중이면 닫지 않음
-      if (isDropdownOpen || pendingResult) return;
+      if (isDropdownOpen || pendingResult || isNoticeOpen) return;
+
+      if (e?.type === 'mouseup' || e?.type === 'pointerup' || (e?.type === 'keyup' && keyboardSelecting)) {
+        gestureEpoch = typingEpoch;
+      }
 
       if (timer) clearTimeout(timer);
 
       timer = setTimeout(async () => {
+        const readEditor = gestureEpoch === typingEpoch;
+        gestureEpoch = -1;
+        if (isComposingText) return;
         // 이미 툴바 내부를 조작 중이면 무시
         const shadowRoot = wrapper.getRootNode() as ShadowRoot;
         if (wrapper.contains(doc.activeElement) || shadowRoot.activeElement === wrapper || (shadowRoot.activeElement && wrapper.contains(shadowRoot.activeElement))) return;
 
         // 드롭다운/프리뷰가 타이머 대기 중에 열렸을 수 있으므로 재확인
-        if (isDropdownOpen || pendingResult || isLoading) return;
+        if (isDropdownOpen || pendingResult || isNoticeOpen || isLoading) return;
 
         let targetEl: HTMLElement | null = null;
         if (e?.target && (e.target as any).nodeType === 1) {
@@ -1021,18 +1065,21 @@ export function createSelectionBubble(
         let sel = captureActiveSelection(doc, targetEl);
 
         // DOM 선택이 없고 본문작성 에디터(WebHWP) 환경이면 WebHWP 비동기 선택 조회
-        if (!sel && e && (e.type === 'mouseup' || e.type === 'pointerup' || e.type === 'selectionchange' || e.type === 'keyup')) {
+        if (!sel && readEditor) {
           const mouseEvent = (e instanceof MouseEvent) ? e : undefined;
           const mouseCoords = mouseEvent
             ? { clientX: mouseEvent.clientX, clientY: mouseEvent.clientY }
             : (lastMousePos || undefined);
 
+          const epoch = typingEpoch;
           sel = await captureWebHwpSelection(
             doc,
             mouseCoords,
             targetEl,
-            lastValidRect
+            lastValidRect,
+            () => epoch !== typingEpoch
           );
+          if (epoch !== typingEpoch) return;
         }
 
         if (sel) {
@@ -1048,8 +1095,11 @@ export function createSelectionBubble(
           }
           showAtSelection(sel);
         } else {
+          // 편집기에서 읽어 띄운 메뉴는 DOM 선택이 없는 것이 정상이다. 블럭 지정 조작이 아니면 닫지 않는다.
+          if (!readEditor && wrapper.style.display !== 'none' && currentSelection
+            && !currentSelection.domRange && !currentSelection.inputRange) return;
           // 프리뷰가 열려있지 않은 상태면 닫기
-          if (!pendingResult && !isLoading) {
+          if (!pendingResult && !isNoticeOpen && !isLoading) {
             hide();
           }
         }
@@ -1058,9 +1108,12 @@ export function createSelectionBubble(
 
     const handlePointerDown = (e: MouseEvent | PointerEvent) => {
       recordPointerCoords(e);
-      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-      const target = e.target as Node;
-      if (wrapper.contains(target) || path.includes(wrapper) || path.some((item) => Boolean((item as Node)?.nodeType && wrapper.contains(item as Node)))) return;
+      if (isInsideBubble(e)) return;
+
+      // 클릭하면 조합은 끝난다. compositionend를 놓쳤어도 여기서 풀린다.
+      isComposingText = false;
+      keyboardSelecting = false;
+      blockMode = false;
 
       // 바깥 클릭 시 닫기
       if (wrapper.style.display !== 'none' && !isLoading) {
@@ -1068,8 +1121,49 @@ export function createSelectionBubble(
       }
     };
 
+    const handleCompositionStart = () => {
+      isComposingText = true;
+      typingEpoch += 1;
+      if (timer) clearTimeout(timer);
+    };
+    const handleCompositionEnd = () => {
+      isComposingText = false;
+    };
+
+    /** 키 입력이 블럭 지정인지, 타이핑·커서 이동인지 가른다. */
+    const trackKeydown = (e: KeyboardEvent) => {
+      if (isInsideBubble(e)) return;
+      const ime = isImeKey(e);
+      if (!ime) isComposingText = false;
+      if (MODIFIER_KEYS.has(e.key) && e.key !== 'Tab') return;
+
+      const command = (e.ctrlKey || e.metaKey) && !e.altKey;
+      const blockKey = e.key === 'F3' || e.key === 'F5';
+      if (!ime && (blockKey || (command && e.code === 'KeyA') || ((e.shiftKey || blockMode) && NAV_KEYS.has(e.key)))) {
+        keyboardSelecting = true;
+        if (blockKey) blockMode = true;
+        return;
+      }
+
+      const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+      const edits = ime
+        || (plain && (e.key.length === 1 || ['Backspace', 'Delete', 'Enter', 'Tab'].includes(e.key)))
+        || (command && ['KeyV', 'KeyX', 'KeyY', 'KeyZ'].includes(e.code));
+      if (!edits && !NAV_KEYS.has(e.key) && e.key !== 'Escape') return;
+
+      typingEpoch += 1;
+      keyboardSelecting = false;
+      blockMode = false;
+      // 블럭이 바뀌거나 풀리므로 도구 모음을 닫는다. 결과 카드·메뉴가 열려 있으면 그대로 둔다.
+      // Esc는 handleKeydown이 편집기로 넘기지 않고 직접 닫는다.
+      if (e.key !== 'Escape' && wrapper.style.display !== 'none' && !isDropdownOpen && !pendingResult && !isNoticeOpen && !isLoading) {
+        hide();
+      }
+    };
+
     const handleKeydown = (e: KeyboardEvent) => {
-      if (wrapper.style.display === 'none') return;
+      trackKeydown(e);
+      if (wrapper.style.display === 'none' || isImeKey(e)) return;
 
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -1079,6 +1173,11 @@ export function createSelectionBubble(
         e.preventDefault();
         e.stopPropagation();
         applyPendingResult('replace');
+      } else if (e.key === 'Enter' && isNoticeOpen && isUserInitiatedEvent(e)) {
+        // 선택 블럭이 남아 있어 Enter가 편집기로 넘어가면 문장이 지워진다. 막고 안내만 닫는다.
+        e.preventDefault();
+        e.stopPropagation();
+        hidePreviewAndLoading();
       }
     };
 
@@ -1100,6 +1199,8 @@ export function createSelectionBubble(
     doc.addEventListener('mousedown', handlePointerDown, true);
     doc.addEventListener('pointerdown', handlePointerDown, true);
     doc.addEventListener('keydown', handleKeydown, true);
+    doc.addEventListener('compositionstart', handleCompositionStart, true);
+    doc.addEventListener('compositionend', handleCompositionEnd, true);
 
     if (win) {
       win.addEventListener('resize', handleResize, { passive: true });
@@ -1121,6 +1222,9 @@ export function createSelectionBubble(
       doc.removeEventListener('mousedown', handlePointerDown, true);
       doc.removeEventListener('pointerdown', handlePointerDown, true);
       doc.removeEventListener('keydown', handleKeydown, true);
+      doc.removeEventListener('compositionstart', handleCompositionStart, true);
+      doc.removeEventListener('compositionend', handleCompositionEnd, true);
+      if (timer) clearTimeout(timer);
 
       if (win) {
         win.removeEventListener('resize', handleResize);
