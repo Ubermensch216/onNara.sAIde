@@ -324,3 +324,117 @@ it('단순 공람 "전체 넘기기"는 확인 후 단순 공람 전체를 한 �
   expect(byKey.get('n1')!.dismissedAt).toBeTypeOf('number');
   expect(byKey.get('n2')!.dismissedAt).toBeTypeOf('number');
 });
+
+it('단순 공람 카드의 일정 등록 버튼 우측에 키워드 추가 아이콘 버튼이 있고, 제목 키워드를 복수 선택해 내 업무로 올릴 수 있다', async () => {
+  let stored: Record<string, unknown> = { 'saide.settings': { briefingKeywords: ['정산'] } };
+  vi.stubGlobal('navigator', {});
+  vi.stubGlobal('chrome', {
+    runtime: { sendMessage: vi.fn(async () => ({ type: 'ACTIVE_TAB', tab: null })), openOptionsPage: vi.fn() },
+    storage: {
+      local: {
+        get: vi.fn(async () => structuredClone(stored)),
+        set: vi.fn(async (next: Record<string, unknown>) => { stored = structuredClone(next); }),
+      },
+    },
+  });
+
+  await act(() => root.render(createElement(InboxPanel, {
+    tab, settings: { ...DEFAULT_SETTINGS, briefingKeywords: ['정산'] }, onOpenSchedule: vi.fn(),
+  })));
+  await settle();
+  await act(async () => {
+    useInbox.setState({
+      docs: [
+        doc(),
+        noticeDoc('n1', '2027년 상반기 공석 전문직위 전문관 공모 계획 알림'),
+        noticeDoc('n2', '2027년 점자발전시행계획 및 2026년 추진 실적 제출 요청'),
+        noticeDoc('n3', '전문관 운영 현황 안내'),
+      ],
+      loaded: true,
+    });
+  });
+  await settle();
+
+  // 내 업무 카드에는 없고, 단순 공람 카드 3건에만 키워드 추가 아이콘 버튼이 있다.
+  const openBtns = [...document.querySelectorAll<HTMLButtonElement>('button[aria-label="내 업무 키워드 추가"]')];
+  expect(openBtns).toHaveLength(3);
+
+  // 일정 등록 버튼 바로 우측에 배치되어 있다.
+  const firstNoticeCard = openBtns[0]!.closest('li.inbox-item.notice')!;
+  const actions = [...firstNoticeCard.querySelector('.inbox-actions')!.children];
+  const registerIdx = actions.findIndex(node => node.textContent?.includes('일정 등록'));
+  expect(actions[registerIdx + 1]).toBe(openBtns[0]);
+
+  // 누르면 해당 카드 제목에서 뽑은 키워드 칩이 열리고, 복수 선택 후 등록할 수 있다.
+  await act(async () => openBtns[0]!.click());
+  await settle();
+
+  const chips = [...firstNoticeCard.querySelectorAll<HTMLButtonElement>('.inbox-kw-chip')];
+  expect(chips.map(chip => chip.textContent)).toEqual(['상반기', '공석', '전문직위', '전문관', '공모', '계획', '알림']);
+  expect(button('내 업무에 등록').disabled).toBe(true);
+
+  const chip = (label: string) => chips.find(node => node.textContent?.includes(label))!;
+  await act(async () => { chip('전문직위').click(); chip('전문관').click(); });
+  await settle();
+  expect(chip('전문직위').getAttribute('aria-pressed')).toBe('true');
+  expect(chip('전문관').getAttribute('aria-pressed')).toBe('true');
+
+  await act(async () => button('내 업무에 등록 (2)').click());
+  await settle();
+
+  expect((stored['saide.settings'] as { briefingKeywords: string[] }).briefingKeywords)
+    .toEqual(['정산', '전문직위', '전문관']);
+  const byKey = new Map(useInbox.getState().docs.map(item => [item.key, item]));
+  expect(byKey.get('n1')!.category).toBe('mine');
+  expect(byKey.get('n3')!.category).toBe('mine');
+  expect(byKey.get('n2')!.category).toBe('notice');
+});
+
+it('제목 키워드 선택기에서 짧은 핵심어를 직접 입력해 추가하고 1글자 입력은 안내한다', async () => {
+  let stored: Record<string, unknown> = {};
+  vi.stubGlobal('navigator', {});
+  vi.stubGlobal('chrome', {
+    runtime: { sendMessage: vi.fn(async () => ({ type: 'ACTIVE_TAB', tab: null })), openOptionsPage: vi.fn() },
+    storage: {
+      local: {
+        get: vi.fn(async () => structuredClone(stored)),
+        set: vi.fn(async (next: Record<string, unknown>) => { stored = structuredClone(next); }),
+      },
+    },
+  });
+
+  await act(() => root.render(createElement(InboxPanel, { tab, settings: DEFAULT_SETTINGS, onOpenSchedule: vi.fn() })));
+  await settle();
+  await act(async () => {
+    useInbox.setState({
+      docs: [noticeDoc('n1', '2027년 점자발전시행계획 및 2026년 추진 실적 제출 요청')],
+      loaded: true,
+    });
+  });
+  await settle();
+
+  const openBtn = document.querySelector<HTMLButtonElement>('button[aria-label="내 업무 키워드 추가"]')!;
+  await act(async () => openBtn.click());
+  await settle();
+
+  const input = document.querySelector<HTMLInputElement>('.inbox-kw-input')!;
+  const setValue = (value: string) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    setter.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  await act(async () => { setValue('점'); });
+  await act(async () => button('추가').click());
+  await settle();
+  expect(document.querySelector('.inbox-kw-error')!.textContent).toContain('2글자 이상');
+
+  await act(async () => { setValue('점자'); });
+  await act(async () => button('추가').click());
+  await settle();
+  await act(async () => button('내 업무에 등록 (1)').click());
+  await settle();
+
+  expect((stored['saide.settings'] as { briefingKeywords: string[] }).briefingKeywords).toEqual(['점자']);
+  expect(useInbox.getState().docs[0]).toMatchObject({ category: 'mine', reason: '내 업무 키워드 "점자"' });
+});

@@ -150,7 +150,7 @@ export function InboxSettings({ s, patch }: Props) {
 
       <div className="field">
         <label htmlFor="briefingKeywords">{t('opt.inbox.keywords')}</label>
-        <textarea id="briefingKeywords" rows={2} defaultValue={s.briefingKeywords.join(', ')}
+        <textarea key={s.briefingKeywords.join('\n')} id="briefingKeywords" rows={2} defaultValue={s.briefingKeywords.join(', ')}
           onBlur={event => patch({ briefingKeywords: splitKeywords(event.target.value) })} />
         <p className="desc">{t('opt.inbox.keywordsDesc')}</p>
       </div>

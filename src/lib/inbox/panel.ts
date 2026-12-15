@@ -12,15 +12,17 @@ import { create } from 'zustand';
 import { t } from '@/lib/i18n';
 import { isRestrictedUrl, sendToSW, type AppError, type SWToPanel, type TabSummary } from '@/lib/messaging/protocol';
 import { addTask } from '@/lib/schedule/store';
-import type { Settings } from '@/lib/storage/settings';
+import { loadSettings, saveSettings, type Settings } from '@/lib/storage/settings';
+import { normalizeForMatch } from '@/lib/onnara/document-list';
 import { briefingCount, type Briefing } from './briefing';
 import { loadInboxLocation, type InboxLocation } from './location';
 import { recordSkippedRun, runBriefing } from './run';
 import { lastInboxRun, listInboxDocs, patchInboxDoc } from './store';
 import { draftFromDoc, draftTasksFromBody, toNewTask, type TaskDraft } from './task-draft';
 import type { InboxCategory, InboxDoc, InboxRun, InboxTrigger } from './types';
-import { classifyByRules } from './classify-rules';
-import { applyInboxFeedback } from './personalize';
+import { classifyByRules, findMyWorkKeyword, isUsableKeyword } from './classify-rules';
+import { applyInboxFeedback, deleteInboxFeedback } from './personalize';
+import { mergeMyWorkKeywords } from './title-keywords';
 
 /**
  * `@브리핑` — 공유/공람을 수시로 확인하는 명령.
@@ -320,6 +322,50 @@ export async function setInboxFeedbackCategory(doc: InboxDoc, category: 'mine' |
 export async function restoreInboxRuleCategory(doc: InboxDoc, settings: Settings): Promise<void> {
   const rule = classifyByRules(doc, { interests: settings.briefingKeywords });
   await patchLocal(doc.key, { category: rule.category, reason: rule.reason, classifier: 'rule' });
+}
+
+export interface AddMyWorkKeywordsResult {
+  saved: string[];
+  added: string[];
+  feedbackCleared: boolean;
+}
+
+/**
+ * 단순 공람 카드에서 고른 키워드를 "내 업무 키워드" 설정에 추가하고 목록을 즉시 다시 분류한다.
+ *
+ * ★ 이 문서에 이전에 "단순 공람"으로 직접 교정한 피드백이 남아 있다면, 방금 등록한 키워드가
+ *   이 문서 제목에 걸리는 경우에 한해 그 피드백을 걷어내 내 업무로 올라오게 한다.
+ */
+export async function addMyWorkKeywords(
+  keywords: readonly string[],
+  options: { doc?: InboxDoc; now?: Date } = {},
+): Promise<AddMyWorkKeywordsResult> {
+  const usable = keywords.map(item => item.trim()).filter(isUsableKeyword);
+  if (!usable.length) return { saved: [], added: [], feedbackCleared: false };
+
+  const current = await loadSettings();
+  const merged = mergeMyWorkKeywords(current.briefingKeywords, usable);
+  const existingKeys = new Set(current.briefingKeywords.map(normalizeForMatch));
+  const added = merged.filter(item => !existingKeys.has(normalizeForMatch(item)));
+  const nextSettings = added.length > 0
+    ? await saveSettings({ briefingKeywords: merged })
+    : current;
+
+  let feedbackCleared = false;
+  const doc = options.doc;
+  if (doc && doc.classifier === 'feedback' && doc.category === 'notice' && findMyWorkKeyword(doc, nextSettings.briefingKeywords)) {
+    try { await deleteInboxFeedback(doc.key); } catch { /* 저장소 없음 */ }
+    feedbackCleared = true;
+  }
+
+  await reclassifyInbox(nextSettings.briefingKeywords, options.now);
+
+  if (doc) {
+    const updated = useInbox.getState().docs.find(item => item.key === doc.key);
+    if (updated?.category === 'mine') focusInboxDoc(doc.key);
+  }
+
+  return { saved: nextSettings.briefingKeywords, added, feedbackCleared };
 }
 
 /**

@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { clearInbox, listInboxDocs, saveInboxDocs } from './store';
-import { reclassifyInbox, useInbox } from './panel';
+import { addMyWorkKeywords, reclassifyInbox, useInbox } from './panel';
 import { saveInboxFeedback } from './personalize';
 import { db } from '@/lib/storage/db';
 import type { InboxDoc } from './types';
@@ -24,7 +24,8 @@ async function load(docs: InboxDoc[]) {
 afterEach(async () => {
   await clearInbox();
   await db.inboxFeedback.clear();
-  useInbox.setState({ docs: [] });
+  useInbox.setState({ docs: [], focus: null });
+  vi.unstubAllGlobals();
 });
 
 it('등록한 키워드가 없으면 저장돼 있던 내 업무 문서를 단순 공람으로 내리고 저장소에도 반영한다', async () => {
@@ -62,4 +63,63 @@ it('기한 임박·범위 밖 문서와 이미 넘긴 문서는 건드리지 않
 it('saveInboxFeedback은 모델 서버 없이도 그 문서의 확인을 즉시 남긴다', async () => {
   await saveInboxFeedback(doc('s', '정보화 안내'), 'mine', 'good');
   expect(await db.inboxFeedback.get('s')).toMatchObject({ category: 'mine', verdict: 'good' });
+});
+
+it('addMyWorkKeywords는 선택한 키워드를 설정에 추가하고 일치하는 단순 공람을 내 업무로 올린다', async () => {
+  let stored: Record<string, unknown> = { 'saide.settings': { briefingKeywords: ['기존업무'] } };
+  vi.stubGlobal('navigator', {});
+  vi.stubGlobal('chrome', {
+    storage: {
+      local: {
+        get: vi.fn(async () => structuredClone(stored)),
+        set: vi.fn(async (next: Record<string, unknown>) => { stored = structuredClone(next); }),
+      },
+    },
+  });
+
+  const target = doc('t1', '2027년 상반기 공석 전문직위 전문관 공모 계획 알림');
+  const sibling = doc('t2', '전문관 선발 일정 안내');
+  const other = doc('t3', '직원 동호회 모집 안내');
+  await load([target, sibling, other]);
+
+  const result = await addMyWorkKeywords(['전문직위', '전문관'], { doc: target, now: NOW });
+  expect(result).toEqual({
+    saved: ['기존업무', '전문직위', '전문관'],
+    added: ['전문직위', '전문관'],
+    feedbackCleared: false,
+  });
+
+  const byKey = new Map(useInbox.getState().docs.map(row => [row.key, row]));
+  expect(byKey.get('t1')).toMatchObject({ category: 'mine', reason: '내 업무 키워드 "전문직위"' });
+  expect(byKey.get('t2')).toMatchObject({ category: 'mine', reason: '내 업무 키워드 "전문관"' });
+  expect(byKey.get('t3')!.category).toBe('notice');
+  expect(useInbox.getState().focus?.key).toBe('t1');
+});
+
+it('단순 공람으로 피드백 교정해 둔 문서에서 키워드를 등록하면 충돌 피드백을 걷어내고 내 업무로 올린다', async () => {
+  let stored: Record<string, unknown> = {};
+  vi.stubGlobal('navigator', {});
+  vi.stubGlobal('chrome', {
+    storage: {
+      local: {
+        get: vi.fn(async () => structuredClone(stored)),
+        set: vi.fn(async (next: Record<string, unknown>) => { stored = structuredClone(next); }),
+      },
+    },
+  });
+
+  const corrected = doc('c1', '2027년 점자발전시행계획 제출 요청', {
+    category: 'notice', classifier: 'feedback', reason: '내 피드백으로 분류',
+  });
+  await saveInboxFeedback(corrected, 'notice', 'bad');
+  await load([corrected]);
+
+  const result = await addMyWorkKeywords(['점자발전시행계획'], { doc: corrected, now: NOW });
+  expect(result.feedbackCleared).toBe(true);
+  expect(await db.inboxFeedback.get('c1')).toBeUndefined();
+  expect(useInbox.getState().docs[0]).toMatchObject({
+    category: 'mine',
+    classifier: 'rule',
+    reason: '내 업무 키워드 "점자발전시행계획"',
+  });
 });

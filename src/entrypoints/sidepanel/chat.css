@@ -1949,6 +1949,93 @@
 .inbox-feedback-correction select { max-width: 130px; font-size: 11px; }
 .inbox-feedback-correction button { font-size: 11px; }
 
+.inbox-icon-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background-color 0.15s;
+}
+.inbox-icon-btn:hover:not(:disabled),
+.inbox-icon-btn.is-open {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.inbox-icon-btn:disabled {
+  color: var(--fg-muted);
+  border-color: var(--border);
+  background: var(--surface-2);
+  opacity: 0.65;
+  cursor: default;
+}
+
+/* ── 제목 키워드 선택기 (단순 공람 카드 안) ── */
+.inbox-kw-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.inbox-kw-head { display: flex; flex-direction: column; gap: 2px; }
+.inbox-kw-title { font-size: 12px; font-weight: 700; color: var(--fg); }
+.inbox-kw-hint { margin: 0; font-size: 11px; line-height: 1.45; color: var(--fg-muted); }
+.inbox-kw-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.inbox-kw-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.35;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: color 0.15s, border-color 0.15s, background-color 0.15s;
+}
+.inbox-kw-chip:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.inbox-kw-chip.is-on {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+.inbox-kw-chip:disabled { opacity: 0.65; cursor: default; }
+.inbox-kw-chip-check { font-size: 10.5px; line-height: 1; }
+.inbox-kw-chip-badge { font-size: 10px; color: var(--fg-muted); font-weight: 500; }
+.inbox-kw-custom { display: flex; align-items: center; gap: 5px; }
+.inbox-kw-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 11.5px;
+}
+.inbox-kw-input:focus { outline: none; border-color: var(--accent); }
+.inbox-kw-error { margin: 0; font-size: 11px; color: var(--danger); }
+.inbox-kw-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
 /* ── 일정 등록 초안 (공유/공람 카드 안) ──
  * 카드 안에서 편다. 좁은 패널에서 모달을 띄우면 "어느 문서였지?"가 사라진다.
  * 테두리를 경고색으로 두는 것은 이 흐름이 문서를 열어 열람 상태를 바꾸기 때문이다.

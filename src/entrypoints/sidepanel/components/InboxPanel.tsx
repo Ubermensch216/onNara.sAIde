@@ -17,13 +17,14 @@ import { isRestrictedUrl } from '@/lib/messaging/protocol';
 import type { ErrorPresentation } from '@/lib/errors/describe';
 import { requestAccessForError, requestAllUrls } from '@/lib/permissions';
 import {
-  clearInboxError, clearInboxFocus, clearInboxScan, collectAndBrief, designateInbox, dismissDoc, dismissDocs,
+  clearInboxError, clearInboxFocus, clearInboxScan, closeTaskDraft, collectAndBrief, designateInbox, dismissDoc, dismissDocs,
   groupDocs, loadInbox, openTaskDraft, pendingDocs, reclassifyInbox, useInbox, type TaskDraftSession,
 } from '@/lib/inbox/panel';
 import type { InboxCategory, InboxDoc } from '@/lib/inbox/types';
 import { ErrorBanner } from './ErrorBanner';
 import { InboxTaskDraft } from './InboxTaskDraft';
 import { InboxFeedback } from './InboxFeedback';
+import { InboxKeywordPicker, KeywordAddIcon } from './InboxKeywordPicker';
 import { InboxScan } from './InboxScan';
 import { loadFeedbackMap, type FeedbackVerdict } from '@/lib/feedback/store';
 import { hasMyWorkKeywords } from '@/lib/inbox/classify-rules';
@@ -54,6 +55,8 @@ export function InboxPanel({ tab, settings, onOpenSchedule }: Props) {
   const [showFiltered, setShowFiltered] = useState(false);
   const [selectedNotice, setSelectedNotice] = useState<Set<string>>(() => new Set());
   const [confirmBulk, setConfirmBulk] = useState<'all' | 'selected' | null>(null);
+  /** 제목 키워드 선택기가 열려 있는 단순 공람 문서 키. 한 번에 하나만 연다. */
+  const [keywordPickerKey, setKeywordPickerKey] = useState<string | null>(null);
   /** 이미 눌러 둔 관심도 평가. 한 번에 읽어 카드에 나눠 준다(B4). */
   const [verdicts, setVerdicts] = useState<Map<string, FeedbackVerdict>>(new Map());
   const [examples, setExamples] = useState<Map<string, InboxFeedbackExample>>(new Map());
@@ -106,6 +109,10 @@ export function InboxPanel({ tab, settings, onOpenSchedule }: Props) {
     if (confirmBulk === 'selected' && selectedNoticeDocs.length === 0) setConfirmBulk(null);
     if (confirmBulk === 'all' && noticeDocs.length === 0) setConfirmBulk(null);
   }, [confirmBulk, selectedNoticeDocs.length, noticeDocs.length]);
+
+  useEffect(() => {
+    if (keywordPickerKey && !noticeKeys.has(keywordPickerKey)) setKeywordPickerKey(null);
+  }, [keywordPickerKey, noticeKeys]);
 
   const toggleNoticeSelect = (key: string) => {
     setConfirmBulk(null);
@@ -316,6 +323,12 @@ export function InboxPanel({ tab, settings, onOpenSchedule }: Props) {
                   selectable={isNotice}
                   selected={isNotice && selectedNotice.has(doc.key)}
                   onToggleSelect={isNotice ? () => toggleNoticeSelect(doc.key) : undefined}
+                  keywordPickerOpen={isNotice && keywordPickerKey === doc.key}
+                  onToggleKeywordPicker={isNotice ? () => {
+                    if (draft?.key === doc.key) closeTaskDraft();
+                    setKeywordPickerKey(current => current === doc.key ? null : doc.key);
+                  } : undefined}
+                  onCloseKeywordPicker={() => setKeywordPickerKey(current => current === doc.key ? null : current)}
                   verdict={verdicts.get(doc.key)} example={examples.get(doc.key)} onFeedbackSaved={refreshFeedback} onOpenSchedule={onOpenSchedule}
                   tab={tab} settings={settings} draft={draft?.key === doc.key ? draft : null} />
               ))}
@@ -350,6 +363,9 @@ interface CardProps {
   selectable?: boolean;
   selected?: boolean;
   onToggleSelect?: () => void;
+  keywordPickerOpen?: boolean;
+  onToggleKeywordPicker?: () => void;
+  onCloseKeywordPicker?: () => void;
   verdict?: FeedbackVerdict | undefined;
   example?: InboxFeedbackExample | undefined;
   onFeedbackSaved: () => Promise<void>;
@@ -361,7 +377,11 @@ interface CardProps {
   draft: TaskDraftSession | null;
 }
 
-function InboxCard({ doc, lit, selectable = false, selected = false, onToggleSelect, verdict, example, onFeedbackSaved, onOpenSchedule, tab, settings, draft }: CardProps) {
+function InboxCard({
+  doc, lit, selectable = false, selected = false, onToggleSelect,
+  keywordPickerOpen = false, onToggleKeywordPicker, onCloseKeywordPicker,
+  verdict, example, onFeedbackSaved, onOpenSchedule, tab, settings, draft,
+}: CardProps) {
   const t = useT();
   const dismissing = useInbox(state => state.dismissing);
   const dismissingKeys = useInbox(state => state.dismissingKeys);
@@ -396,8 +416,21 @@ function InboxCard({ doc, lit, selectable = false, selected = false, onToggleSel
         ) : (
           /* ★ 누르는 순간 등록되지 않는다. 본문을 열면 열람 기록이 남으므로 먼저 그 사실을 알린다. */
           <button type="button" className="inbox-btn" title={t('inbox.registerHint')}
-            aria-expanded={Boolean(draft)} onClick={() => openTaskDraft(doc)}>
+            aria-expanded={Boolean(draft)} onClick={() => { onCloseKeywordPicker?.(); openTaskDraft(doc); }}>
             {t('inbox.register')}
+          </button>
+        )}
+        {doc.category === 'notice' && onToggleKeywordPicker && (
+          <button
+            type="button"
+            className={`inbox-icon-btn${keywordPickerOpen ? ' is-open' : ''}`}
+            disabled={Boolean(dismissing)}
+            aria-label={t('inbox.kw.open')}
+            aria-expanded={keywordPickerOpen}
+            title={t('inbox.kw.openHint')}
+            onClick={onToggleKeywordPicker}
+          >
+            <KeywordAddIcon />
           </button>
         )}
         {/* ★ 분류가 맞았는지 한 번 누르는 것으로 받는다(B4). 이 수치가 관심도 학습의 표본이 된다. */}
@@ -410,6 +443,14 @@ function InboxCard({ doc, lit, selectable = false, selected = false, onToggleSel
           {isDismissingThis ? t('inbox.dismissing') : t('inbox.dismiss')}
         </button>
       </div>
+      {keywordPickerOpen && onCloseKeywordPicker && (
+        <InboxKeywordPicker
+          doc={doc}
+          existingKeywords={settings.briefingKeywords}
+          onApplied={async feedbackCleared => { if (feedbackCleared) await onFeedbackSaved(); }}
+          onClose={onCloseKeywordPicker}
+        />
+      )}
       {draft && <InboxTaskDraft doc={doc} session={draft} tab={tab} settings={settings} />}
     </li>
   );
