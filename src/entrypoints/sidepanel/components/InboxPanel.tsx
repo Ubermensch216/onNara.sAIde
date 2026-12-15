@@ -17,13 +17,14 @@ import { isRestrictedUrl } from '@/lib/messaging/protocol';
 import type { ErrorPresentation } from '@/lib/errors/describe';
 import { requestAccessForError, requestAllUrls } from '@/lib/permissions';
 import {
-  clearInboxError, clearInboxFocus, collectAndBrief, designateInbox, dismissDoc, dismissDocs,
+  clearInboxError, clearInboxFocus, clearInboxScan, collectAndBrief, designateInbox, dismissDoc, dismissDocs,
   groupDocs, loadInbox, openTaskDraft, pendingDocs, reclassifyInbox, useInbox, type TaskDraftSession,
 } from '@/lib/inbox/panel';
 import type { InboxCategory, InboxDoc } from '@/lib/inbox/types';
 import { ErrorBanner } from './ErrorBanner';
 import { InboxTaskDraft } from './InboxTaskDraft';
 import { InboxFeedback } from './InboxFeedback';
+import { InboxScan } from './InboxScan';
 import { loadFeedbackMap, type FeedbackVerdict } from '@/lib/feedback/store';
 import { hasMyWorkKeywords } from '@/lib/inbox/classify-rules';
 import { loadInboxFeedbackMap, type InboxFeedbackExample } from '@/lib/inbox/personalize';
@@ -48,7 +49,7 @@ function clock(at: number): string {
 
 export function InboxPanel({ tab, settings, onOpenSchedule }: Props) {
   const t = useT();
-  const { docs, briefing, lastRun, location, loaded, running, error, focus, draft, dismissing, dismissingKeys } = useInbox();
+  const { docs, briefing, lastRun, location, loaded, running, error, focus, draft, dismissing, dismissingKeys, scan } = useInbox();
   const [spotlight, setSpotlight] = useState<string | null>(null);
   const [showFiltered, setShowFiltered] = useState(false);
   const [selectedNotice, setSelectedNotice] = useState<Set<string>>(() => new Set());
@@ -170,6 +171,9 @@ export function InboxPanel({ tab, settings, onOpenSchedule }: Props) {
             <span>{running ? t('inbox.checking') : t('inbox.checkNow')}</span>
           </button>
         </div>
+
+        {/* ★ 방금 한 분류를 한 건씩 되짚는다. 무엇이 왜 내 업무가 되었는지 눈으로 따라갈 수 있어야 한다. */}
+        <InboxScan running={running} scan={scan} onDone={clearInboxScan} />
 
         {!location && (
           <div className="inbox-setup">

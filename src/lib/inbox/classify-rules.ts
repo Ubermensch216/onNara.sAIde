@@ -87,6 +87,16 @@ export function findMyWorkKeyword(row: Pick<InboxRow, 'title' | 'department'>, k
   return (keywords ?? []).filter(isUsableKeyword).find(keyword => text.includes(normalizeForMatch(keyword)));
 }
 
+/**
+ * 내 업무로 판정한 이유. 키워드가 제목이 아니라 부서 칸에서 걸렸으면 그렇게 적는다.
+ *
+ * ★ 부서명을 키워드로 등록하면 그 부서의 문서가 모두 내 업무가 된다. 사용자가 그 사실을 이유 줄에서 바로 알아야 한다.
+ */
+export function myWorkReason(row: Pick<InboxRow, 'title'>, keyword: string): string {
+  const inTitle = normalizeForMatch(row.title).includes(normalizeForMatch(keyword));
+  return inTitle ? `내 업무 키워드 "${keyword}"` : `내 업무 키워드 "${keyword}" (부서에서 일치)`;
+}
+
 export function classifyByRules(row: InboxRow, options: ClassifyOptions = {}): RuleVerdict {
   const now = options.now ?? new Date();
   const within = options.deadlineWithinDays ?? 7;
@@ -103,7 +113,7 @@ export function classifyByRules(row: InboxRow, options: ClassifyOptions = {}): R
   }
 
   const interest = findMyWorkKeyword(row, options.interests);
-  if (interest) return { category: 'mine', reason: `내 업무 키워드 "${interest}"`, ...(due ? { due } : {}) };
+  if (interest) return { category: 'mine', reason: myWorkReason(row, interest), ...(due ? { due } : {}) };
 
   return { category: 'notice', reason: NO_KEYWORD_REASON, ...(due ? { due } : {}) };
 }

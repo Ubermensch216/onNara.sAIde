@@ -81,7 +81,8 @@ it('내 업무 키워드는 제목과 부서에서 찾고, 이유에 등록한 �
     row({ title: '일반 안내', department: '총무과' }),
   ], [], options({ classify: { now: NOW, interests: ['정보화'] } }));
   expect(plan.briefed.map(doc => doc.category)).toEqual(['mine', 'notice']);
-  expect(plan.briefed[0]!.reason).toBe('내 업무 키워드 "정보화"');
+  // 부서 칸에서 걸린 것은 이유에 그렇게 적는다. 부서명을 키워드로 넣으면 그 부서 문서가 모두 내 업무가 되기 때문이다.
+  expect(plan.briefed[0]!.reason).toBe('내 업무 키워드 "정보화" (부서에서 일치)');
 });
 
 it('조치를 요구하는 말만으로는 내 업무로 보지 않고 단순 공람으로 본다', () => {

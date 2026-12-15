@@ -96,12 +96,47 @@ interface InboxState {
   dismissing: string | null;
   /** 현재 넘기기 처리 중인 문서 키 목록(단일·일괄 공통). */
   dismissingKeys: string[];
+  /** 방금 '지금 확인'으로 분류한 결과. 화면이 분류 과정을 한 건씩 되짚어 보여 주는 데 쓴다. */
+  scan: InboxScan | null;
+}
+
+/** 분류 과정 애니메이션이 한 건씩 보여 줄 문서. */
+export interface InboxScanItem {
+  key: string;
+  title: string;
+  category: InboxCategory;
+  /** 왜 이 갈래인지. 걸린 키워드 또는 걸리지 않았다는 말. */
+  reason: string;
+}
+
+export interface InboxScan {
+  /** 실행마다 다른 값. 같은 결과를 두 번 재생하지 않는 데 쓴다. */
+  id: number;
+  scanned: number;
+  filtered: number;
+  items: InboxScanItem[];
 }
 
 export const useInbox = create<InboxState>(() => ({
   docs: [], briefing: null, lastRun: null, location: null, loaded: false, running: false, error: null, focus: null,
-  draft: null, dismissing: null, dismissingKeys: [],
+  draft: null, dismissing: null, dismissingKeys: [], scan: null,
 }));
+
+/** 브리핑에서 분류 과정 재생용 목록을 만든다. 갈래 순서(기한 임박 → 내 업무 → 단순 공람)를 따른다. */
+export function scanFromBriefing(briefing: Briefing): InboxScan {
+  return {
+    id: briefing.at,
+    scanned: briefing.scanned,
+    filtered: briefing.filtered,
+    items: briefing.groups.flatMap(group => group.docs.map(doc => ({
+      key: doc.key, title: doc.title, category: doc.category, reason: doc.reason,
+    }))),
+  };
+}
+
+export function clearInboxScan(): void {
+  if (useInbox.getState().scan) useInbox.setState({ scan: null });
+}
 
 /** 아직 손대지 않은 문서. 탭 배지의 숫자이자 화면의 본문이다. */
 export function pendingDocs(docs: InboxDoc[]): InboxDoc[] {
@@ -184,6 +219,7 @@ export async function collectAndBrief(
     const briefed = await runBriefing({ list: reply.list, settings, trigger });
     useInbox.setState({
       briefing: briefed,
+      scan: trigger === 'manual' ? scanFromBriefing(briefed) : null,
       docs: await listInboxDocs(),
       lastRun: (await lastInboxRun()) ?? null,
     });

@@ -6,7 +6,7 @@
  */
 import { db } from '@/lib/storage/db';
 import type { InboxDoc } from './types';
-import { classifyByRules, findMyWorkKeyword, NO_KEYWORD_REASON } from './classify-rules';
+import { classifyByRules, findMyWorkKeyword, myWorkReason, NO_KEYWORD_REASON } from './classify-rules';
 
 export type LearnedCategory = 'mine' | 'notice';
 const MAX_EXAMPLES = 500;
@@ -85,7 +85,7 @@ export function applyMyWorkKeywords(doc: InboxDoc, keywords: readonly string[]):
   if (doc.category !== 'mine' && doc.category !== 'notice') return doc;
   const hit = findMyWorkKeyword(doc, keywords);
   const category = hit ? 'mine' as const : 'notice' as const;
-  const reason = hit ? `내 업무 키워드 "${hit}"` : NO_KEYWORD_REASON;
+  const reason = hit ? myWorkReason(doc, hit) : NO_KEYWORD_REASON;
   // 이미 같은 근거로 분류된 문서의 이유(범위 키워드 설명이 붙어 있을 수 있다)는 그대로 둔다.
   if (doc.classifier === 'rule' && doc.category === category && doc.reason.startsWith(reason)) return doc;
   return { ...doc, category, reason, classifier: 'rule' };
