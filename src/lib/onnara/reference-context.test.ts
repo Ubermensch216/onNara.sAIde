@@ -8,7 +8,7 @@ function source(partial: Partial<ReferenceSource> & { text: string }): Reference
   return { key: `k-${partial.title}`, origin: 'upload', role: 'fact', title: '자료', codeFacts: extractCodeFacts(partial.text), ...partial };
 }
 
-const filler = (label: string, n: number) => Array.from({ length: n }, (_, i) => `${label} 일반 설명 문단 ${i} ${'내용'.repeat(120)}`).join('\n');
+const filler = (label: string, n: number) => Array.from({ length: n }, (_, i) => `${label} 일반 설명 문단 ${i} ${'내용'.repeat(70)}`).join('\n');
 
 describe('발췌', () => {
   it('예산 안이면 전문을 넣는다', () => {
@@ -26,13 +26,13 @@ describe('발췌', () => {
       filler('뒤', 20),
     ].join('\n');
     const s = source({ text });
-    const { text: excerpt, partial } = selectExcerpt(s, '스마트 가로등 실증 공문', 1400);
+    const { text: excerpt, partial } = selectExcerpt(s, '스마트 가로등 실증 공문', 2400);
     expect(partial).toBe(true);
     expect(excerpt).toContain('1. 추진 배경 첫 구간');
     expect(excerpt).toContain('2026. 10. 15.(목)까지 제출');
     expect(excerpt).toContain('스마트 가로등 실증 사업');
     expect(excerpt).toContain('[… 중략 …]');
-    expect(estimateTokens(excerpt)).toBeLessThanOrEqual(1400);
+    expect(estimateTokens(excerpt)).toBeLessThanOrEqual(2400);
   });
 });
 

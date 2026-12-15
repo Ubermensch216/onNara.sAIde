@@ -12,32 +12,53 @@
  *  2,800 tok → 20초  ← 채택 상한
  *  8,000 tok → 60초  ← 거부
  *
- * 그래서 본문 예산을 2,000토큰(≈4,000 한글자)으로 잡고, 초과분은 자른다.
+ * 그래서 본문 예산을 2,000토큰(공문 기준 ≈2,500~3,000자)으로 잡고, 초과분은 자른다.
  * map-reduce 요약은 5청크 × 20초 = 100초라 MVP에서 제외했다.
  * 단, GPU 이전 시 되살릴 수 있도록 예산은 설정값으로 노출한다.
  */
 
-/** 실측: 한국어 5,960자 → 3,182 tok ≈ 1.87자/토큰. 안전하게 2.0으로 잡는다. */
-export const CHARS_PER_TOKEN_KO = 2.0;
+/**
+ * 글자 종류별 토큰 수(글자 하나당). 2026-12-15 gemma4:e2b·qwen3.5:4b 실측(Ollama prompt_eval_count)으로 맞췄다.
+ *
+ * ★ 예전에는 한글 비중으로 2.0(한글)~4.0(그 밖) 자/토큰을 보간했다. 그 식은 공백·숫자·기호를 영어처럼
+ *   4자/토큰으로 쳐서, 숫자·표가 많은 공문을 **절반 가까이** 적게 셌다(추정 855 → 실제 1,713).
+ *   그만큼 본문이 예산을 넘겨 들어가 4096 컨텍스트에서 출력 자리가 모자랐고, `/업무계획`의 JSON이
+ *   중간에 끊겨 "업무계획 형식으로 읽지 못했습니다"가 났다.
+ * 실측(gemma4:e2b, 자/토큰): 한글만 1.19, 띄어쓴 한국어 문장 1.75, 숫자 1.0(한 자리씩 토큰),
+ *   기호 1개 ≈ 1토큰(앞 공백 포함), 영문 5.7. 숫자 섞인 표는 1.32.
+ * 아래 가중치는 이 표본들에서 실제의 0.92~1.2배로, 표·숫자 쪽을 적게 세지 않도록 잡았다.
+ * qwen3.5:4b는 한글을 더 적게 쓰므로(1.38) 같은 값이면 안전 쪽이다.
+ */
+const TOKENS_PER_CHAR = { hangul: 0.85, digit: 1.2, latin: 0.22, space: 0.1, other: 1.0 } as const;
+
+/** 위 가중치로 센 영문 문장의 자/토큰. 빈 문자열의 기본값으로 쓴다. */
 export const CHARS_PER_TOKEN_EN = 4.0;
 
-const HANGUL = /[가-힣ᄀ-ᇿ㄰-㆏]/g;
+function weightedTokens(text: string): number {
+  let tokens = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0)!;
+    if ((code >= 0xac00 && code <= 0xd7a3) || (code >= 0x1100 && code <= 0x11ff) || (code >= 0x3130 && code <= 0x318f)) tokens += TOKENS_PER_CHAR.hangul;
+    else if (code >= 0x30 && code <= 0x39) tokens += TOKENS_PER_CHAR.digit;
+    else if ((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)) tokens += TOKENS_PER_CHAR.latin;
+    else if (ch === ' ' || ch === '\n' || ch === '\t' || ch === '\r') tokens += TOKENS_PER_CHAR.space;
+    else tokens += TOKENS_PER_CHAR.other;
+  }
+  return tokens;
+}
 
 /**
- * 한글 비중으로 자·토큰 비율을 보간한다.
- * 정확한 Gemma 토크나이저를 번들하는 비용(수 MB)에 비해 이 근사로 충분하다 —
+ * 글 전체의 평균 자/토큰. 정확한 토크나이저를 번들하는 비용(수 MB)에 비해 이 근사로 충분하다 —
  * 예산은 어차피 안전 마진을 둔 값이기 때문이다.
  */
 export function estimateCharsPerToken(text: string): number {
   if (!text) return CHARS_PER_TOKEN_EN;
-  const hangul = text.match(HANGUL)?.length ?? 0;
-  const ratio = hangul / text.length;
-  return CHARS_PER_TOKEN_KO * ratio + CHARS_PER_TOKEN_EN * (1 - ratio);
+  return text.length / Math.max(weightedTokens(text), 1e-9);
 }
 
 export function estimateTokens(text: string): number {
   if (!text) return 0;
-  return Math.ceil(text.length / estimateCharsPerToken(text));
+  return Math.ceil(weightedTokens(text));
 }
 
 export interface BudgetResult {

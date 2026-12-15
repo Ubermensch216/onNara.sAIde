@@ -44,7 +44,7 @@ describe('trimToContext', () => {
   });
 
   it('오래된 턴부터 버린다', () => {
-    const long = '가'.repeat(2000); // 약 800토큰
+    const long = '가'.repeat(950); // 약 800토큰(한글 0.85토큰/자)
     const msgs = [
       sys(),
       turn('user', `오래된-${long}`),
@@ -205,11 +205,11 @@ describe('buildContext', () => {
   it('★ 컨텍스트가 넘쳐 잘려도 앞 3개는 유지된다', () => {
     const many: ContextInput[] = Array.from({ length: 60 }, (_, i) => ({
       role: i % 2 === 0 ? ('user' as const) : ('assistant' as const),
-      content: '자'.repeat(400) + i,
+      content: '자'.repeat(200) + i,
     }));
 
-    const short = buildContext(many.slice(0, 4), 4096, PAGE, 'SYS');
-    const long = buildContext(many, 4096, PAGE, 'SYS');
+    const short = buildContext(many.slice(0, 4), 8192, PAGE, 'SYS');
+    const long = buildContext(many, 8192, PAGE, 'SYS');
 
     expect(long.slice(0, 3)).toEqual(short.slice(0, 3));
     expect(long[1]!.content).toContain('<page_content>');
@@ -311,7 +311,7 @@ describe('uncachedPrefillSeconds', () => {
 describe('estimatePrefillSeconds', () => {
   it('실측 처리량으로 대기시간을 환산한다', () => {
     // 약 2,000토큰 → 131 tok/s에서 약 15초
-    const msgs = [sys(''), turn('user', '바'.repeat(5000))];
+    const msgs = [sys(''), turn('user', '바'.repeat(2400))];
     const sec = estimatePrefillSeconds(msgs, 131);
     expect(sec).toBeGreaterThan(12);
     expect(sec).toBeLessThan(20);

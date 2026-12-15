@@ -66,7 +66,7 @@ import type { KnowledgeSource } from '@/lib/tongdal/evidence';
 import { wrapKnowledgeQuestion } from '@/lib/prompts/knowledge';
 import { citationNotice, isRegulationQuestion, refusalMessage, requiresGrounding } from '@/lib/tongdal/grounding';
 import { isRestrictedUrl, sameDocument, sendToSW } from '@/lib/messaging/protocol';
-import { fitToBudget } from '@/lib/extract/budget';
+import { estimateTokens, fitToBudget } from '@/lib/extract/budget';
 import type { ApprovalRequest, AppError, ExtractedPage } from '@/lib/messaging/protocol';
 import type { Settings } from '@/lib/storage/settings';
 import { AGENT_TOOLS } from '@/lib/agent/tools';
@@ -1600,6 +1600,21 @@ interface DocumentOutcome {
   workPlan?: WorkPlanHandoff;
 }
 
+/** 업무계획 JSON에 남겨 둘 출력 자리(토큰). 실측 출력은 650~1,000토큰이고, 근거 문장을 길게 옮기면 더 는다. */
+const WORK_PLAN_OUTPUT_RESERVE = 1536;
+const WORK_PLAN_OUTPUT_RESERVE_WITH_ATTACHMENTS = 2560;
+const MAX_NUM_CTX = 32768;
+
+/**
+ * 업무계획 호출의 num_ctx. 설정값에서 입력을 빼고도 출력 자리가 남으면 설정값 그대로(모델을 다시 올리지 않는다),
+ * 모자라면 1024 단위로 늘린다. 추정 토큰은 budget.ts의 실측 가중치다.
+ */
+export function workPlanContextSize(context: Array<{ content: string; images?: string[] }>, numCtx: number, outputReserve: number): number {
+  const prompt = context.reduce((sum, m) => sum + estimateTokens(m.content) + 8 + (m.images?.length ?? 0) * 1024, 0);
+  const needed = Math.ceil((prompt + outputReserve) / 1024) * 1024;
+  return Math.min(MAX_NUM_CTX, Math.max(numCtx, needed));
+}
+
 /**
  * 업무계획 카드(`/업무계획`, 핵심·조치사항 S01을 흡수). JSON 스키마로만 답하게 하고, 원문 대조 결과를 붙여 보여 준다.
  * 토큰 스트림은 JSON이라 화면에 흘리지 않고 진행 표시만 한다.
@@ -1620,15 +1635,23 @@ async function runWorkPlan(
   set(s => ({ messages: [...s.messages, placeholder], streaming: true, startedAt, expectedPrefillSec: uncachedPrefillSeconds(null, context), abort, error: null }));
   let raw = '';
   try {
+    const outputReserve = includeAttachments ? WORK_PLAN_OUTPUT_RESERVE_WITH_ATTACHMENTS : WORK_PLAN_OUTPUT_RESERVE;
     const perf = await abortable(streamChat(settings.endpoint, {
       model: settings.model, messages: context, stream: true, think: false, keep_alive: settings.keepAlive,
       format: (includeAttachments ? WORK_PLAN_WITH_ATTACHMENTS_SCHEMA : WORK_PLAN_SCHEMA) as unknown as Record<string, unknown>,
       // 사실 추출이므로 표현의 다양성이 필요 없다.
-      options: { temperature: 0, num_ctx: settings.numCtx },
+      // ★ 출력이 컨텍스트 끝에 닿으면 JSON이 중간에 끊겨 카드를 만들 수 없다. 입력 뒤에 출력 자리가 모자라면
+      //   이번 호출만 컨텍스트를 늘린다. num_predict는 소형 모델이 같은 항목을 되풀이할 때의 상한이다.
+      options: { temperature: 0, num_ctx: workPlanContextSize(context, settings.numCtx, outputReserve), num_predict: outputReserve },
     }, { onToken: token => { raw += token; } }, abort.signal), abort.signal);
     abort.signal.throwIfAborted();
     const card = parseWorkPlan(raw);
-    if (!card) throw new Error('AI 응답을 업무계획 형식으로 읽지 못했습니다. 다시 요청해 보세요.');
+    if (!card) {
+      const body = raw.trim();
+      throw new Error(body.startsWith('{') && !body.endsWith('}')
+        ? 'AI 응답이 길이 한도에서 끊겨 업무계획을 만들지 못했습니다. 설정에서 컨텍스트 크기를 늘리고 다시 요청해 보세요.'
+        : 'AI 응답을 업무계획 형식으로 읽지 못했습니다. 다시 요청해 보세요.');
+    }
     const content = renderWorkPlan(title, card, page.text, { sender: row?.sender, reportDate: row?.reportDate }, page.pdfPageAnchors, includeAttachments);
     // 일정 후보(S07). 등록은 사용자가 확인 카드에서 체크한 것만 — 여기서 저장되는 것은 후보일 뿐이다.
     const candidates = buildTaskCandidates(card, page.text, reference ?? new Date());

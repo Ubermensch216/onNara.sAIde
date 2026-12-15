@@ -17,14 +17,16 @@ const KO = '로컬에서 동작하는 대규모 언어 모델은 사용자의 �
 const EN = 'Local language models keep user data on the machine and never send it out. ';
 
 describe('estimateCharsPerToken', () => {
-  it('한국어는 2자/토큰에 가깝다', () => {
+  it('띄어쓴 한국어 문장은 1.4~1.9자/토큰이다 (gemma4:e2b 실측 1.75)', () => {
     const r = estimateCharsPerToken(KO.repeat(20));
-    expect(r).toBeGreaterThan(2.0);
-    expect(r).toBeLessThan(2.9);
+    expect(r).toBeGreaterThan(1.4);
+    expect(r).toBeLessThan(1.9);
   });
 
-  it('영문은 4자/토큰에 가깝다', () => {
-    expect(estimateCharsPerToken(EN.repeat(20))).toBeCloseTo(4.0, 1);
+  it('영문은 4~6자/토큰이다 (실측 5.7, 안전 쪽으로 적게 잡는다)', () => {
+    const r = estimateCharsPerToken(EN.repeat(20));
+    expect(r).toBeGreaterThan(4.0);
+    expect(r).toBeLessThan(6.0);
   });
 
   it('빈 문자열에서 터지지 않는다', () => {
@@ -32,12 +34,17 @@ describe('estimateCharsPerToken', () => {
     expect(estimateTokens('')).toBe(0);
   });
 
-  it('실측 표본과 크게 어긋나지 않는다', () => {
-    // 실측: 한국어 5,960자 → 3,182 토큰. 추정이 그 ±40% 안에 들어야 한다.
-    const text = KO.repeat(Math.ceil(5960 / KO.length)).slice(0, 5960);
+  // 2026-12-15 gemma4:e2b의 prompt_eval_count로 잰 표본. 적게 세면 본문이 예산을 넘어 들어가
+  // 출력 자리가 모자란다(업무계획 JSON이 끊긴 원인). 실제의 0.9~1.3배 안에 있어야 한다.
+  it.each([
+    ['띄어쓴 공문 문장', '「아동학대범죄의 처벌 등에 관한 특례법」 제10조의2 및 「아동복지법」 제26조에 따라 아동학대 신고의무자는 매년 1시간 이상 신고의무자 교육을 이수하여야 하며, 소속 기관의 장은 교육 실시 결과를 관할 지방자치단체에 제출하여야 합니다. 교육 미이수자에 대해서는 12월 중 온라인 교육을 이수하도록 조치하여 주시고, 미이수 사유를 구체적으로 기재하여 주시기 바랍니다.'.repeat(6), 732],
+    ['숫자', '2026. 12. 5. 051-888-0000 10117 12355 2026.10.26 300 '.repeat(20), 1060],
+    ['기호', ' , . ( ) 「 」 · : ~ | □ - '.repeat(30), 390],
+    ['숫자 섞인 표', '1 | 중구 | 사회복지과 | 사회복지전담공무원 20명 | 아동보호전담요원 2명 | 비고\n'.repeat(15), 570],
+  ])('실측 표본과 맞는다: %s', (_label, text, real) => {
     const est = estimateTokens(text);
-    expect(est).toBeGreaterThan(3182 * 0.6);
-    expect(est).toBeLessThan(3182 * 1.4);
+    expect(est).toBeGreaterThanOrEqual(real * 0.9);
+    expect(est).toBeLessThanOrEqual(real * 1.3);
   });
 });
 

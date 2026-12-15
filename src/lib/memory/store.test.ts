@@ -57,10 +57,10 @@ describe('벡터', () => {
 
 describe('조각내기', () => {
   it('문단 경계를 지킨다', () => {
-    const text = ['가'.repeat(600), '나'.repeat(600)].join('\n\n');
+    const text = ['가'.repeat(400), '나'.repeat(400)].join('\n\n');
     const chunks = chunkText(text, 400);
     expect(chunks).toHaveLength(2);
-    expect(chunks[0]).toBe('가'.repeat(600));
+    expect(chunks[0]).toBe('가'.repeat(400));
   });
 
   it('문단이 예산보다 크면 그때만 강제로 자른다', () => {
