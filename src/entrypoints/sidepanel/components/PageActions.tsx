@@ -15,6 +15,7 @@ import { DOCUMENT_COMMANDS, type DocumentCommandId } from '@/lib/onnara/commands
 interface Props {
   disabled: boolean;
   extracting: boolean;
+  deepEnabled?: boolean;
   includeAttachments?: boolean;
   onToggleIncludeAttachments?: (checked: boolean) => void;
   onRun: (command: DocumentCommandId) => void;
@@ -27,12 +28,14 @@ const TOOL_COMMANDS = DOCUMENT_COMMANDS.filter(c => !c.usesModel);
 export function PageActions({
   disabled,
   extracting,
+  deepEnabled = false,
   includeAttachments = false,
   onToggleIncludeAttachments,
   onRun,
   onPrefillSearch,
 }: Props) {
   const t = useT();
+  const visibleAiCommands = AI_COMMANDS.filter(c => c.id !== 'deep' || deepEnabled);
 
   return (
     <div className="pageactions">
@@ -41,7 +44,7 @@ export function PageActions({
           <span>{t('page.group.ai')}</span>
         </div>
         <div className="pageactions-row">
-          {AI_COMMANDS.map(command => (
+          {visibleAiCommands.map(command => (
             <button
               key={command.id}
               className="chipbtn"

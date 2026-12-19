@@ -10,6 +10,7 @@ import { loadInstitutionAiPolicy } from '@/lib/llm/config';
 
 import { useEffect, useRef, useState } from 'react';
 import { checkHealth } from '@/lib/ollama/client';
+import { checkDeepHealth } from '@/lib/deep/magnitude-client';
 import type { ModelInfo } from '@/types/ollama';
 import {
   DEFAULT_SETTINGS,
@@ -48,6 +49,8 @@ export default function OptionsApp() {
   const [s, setS] = useState<Settings>(DEFAULT_SETTINGS);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [conn, setConn] = useState<{ ok: boolean; text: string } | null>(null);
+  const [deepModels, setDeepModels] = useState<string[]>([]);
+  const [deepConn, setDeepConn] = useState<{ ok: boolean; text: string } | null>(null);
   const [origins, setOrigins] = useState<string[]>([]);
   const [allSites, setAllSites] = useState(false);
 
@@ -90,12 +93,31 @@ export default function OptionsApp() {
     );
   };
 
+  const deepProbeVersion = useRef(0);
+  const probeDeep = async (settings: Settings) => {
+    const version = ++deepProbeVersion.current;
+    setDeepConn(null);
+    const h = await checkDeepHealth(settings.deepEndpoint, settings.deepModel);
+    if (version !== deepProbeVersion.current) return;
+    setDeepModels(h.models);
+    if (h.state === 'ok') {
+      const nextModel = settings.deepModel || h.models[0] || '';
+      if (!settings.deepModel && nextModel) {
+        void patch({ deepModel: nextModel });
+      }
+      setDeepConn({ ok: true, text: `Magnitude 연결됨 · 모델 ${h.models.length}개` });
+    } else {
+      setDeepConn({ ok: false, text: h.error?.message ?? 'Magnitude 연결 실패' });
+    }
+  };
+
   const patch = async (p: Partial<Settings>) => {
     try {
-      if (p.endpoint !== undefined) {
-        const endpoint = normalizeAiEndpoint(p.endpoint);
+      const targetEndpoint = p.endpoint ?? p.deepEndpoint;
+      if (targetEndpoint !== undefined) {
+        const endpoint = normalizeAiEndpoint(targetEndpoint);
         const policy = await loadInstitutionAiPolicy(true);
-        if (policy.providers?.ollama?.endpoint && endpoint !== policy.providers.ollama.endpoint) {
+        if (p.endpoint !== undefined && policy.providers?.ollama?.endpoint && endpoint !== policy.providers.ollama.endpoint) {
           throw new Error('기관 정책이 지정한 AI 서버 주소는 변경할 수 없습니다.');
         }
         if (!isLoopbackEndpoint(endpoint)) {
@@ -187,6 +209,91 @@ export default function OptionsApp() {
             </select>
           </div>
           <p className="desc">{t('opt.conn.embedDesc')}</p>
+        </div>
+      </section>
+
+      {/* ── 심층분석 (Magnitude) ── */}
+      <section>
+        <h2>심층분석 (Magnitude 별도 엔진)</h2>
+
+        <div className="field">
+          <div className="row">
+            <label htmlFor="deepEnabled">심층분석 사용 (/심층분석)</label>
+            <input
+              id="deepEnabled"
+              type="checkbox"
+              checked={s.deepEnabled}
+              onChange={(e) => void patch({ deepEnabled: e.target.checked })}
+            />
+          </div>
+          <p className="desc">
+            기존 Ollama(요약·업무계획·일정·기억)는 그대로 유지하고, `/심층분석` 명령(정밀 보고서·기안 초안 재작성·공문 흐름 분석)만 Magnitude로 실행합니다. 16GB RAM PC에서는 실행 전 Ollama 모델을 잠시 내려 메모리를 확보합니다.
+          </p>
+        </div>
+
+        <div className="field">
+          <div className="row">
+            <label htmlFor="deepEndpoint">Magnitude 엔드포인트</label>
+            <input
+              id="deepEndpoint"
+              type="text"
+              value={s.deepEndpoint}
+              onChange={(e) => setS(current => ({ ...current, deepEndpoint: e.target.value }))}
+              onBlur={(e) => void patch({ deepEndpoint: e.target.value })}
+            />
+          </div>
+          <p className="desc">기본값은 내 PC의 Magnitude(http://127.0.0.1:10100)입니다. 원격 주소를 쓰면 기관 정책과 사용자 승인을 거칩니다.</p>
+        </div>
+
+        <div className="field">
+          <div className="row">
+            <label htmlFor="deepModel">심층분석 모델</label>
+            {deepModels.length > 0 ? (
+              <select
+                id="deepModel"
+                value={s.deepModel}
+                onChange={(e) => void patch({ deepModel: e.target.value })}
+              >
+                {s.deepModel && !deepModels.includes(s.deepModel) && (
+                  <option value={s.deepModel}>{s.deepModel}</option>
+                )}
+                {deepModels.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id="deepModel"
+                type="text"
+                placeholder="예: Qwen3.5-9B-GGUF (연결 확인 시 자동 목록)"
+                value={s.deepModel}
+                onChange={(e) => setS(current => ({ ...current, deepModel: e.target.value }))}
+                onBlur={(e) => void patch({ deepModel: e.target.value })}
+              />
+            )}
+          </div>
+          <div className="row">
+            <button className="btn" onClick={() => void probeDeep(s)}>
+              연결 확인
+            </button>
+            {deepConn && <span className={`status ${deepConn.ok ? 'ok' : 'bad'}`}>{deepConn.text}</span>}
+          </div>
+        </div>
+
+        <div className="field">
+          <div className="row">
+            <label htmlFor="deepNumCtx">심층분석 컨텍스트 크기</label>
+            <select
+              id="deepNumCtx"
+              value={s.deepNumCtx}
+              onChange={(e) => void patch({ deepNumCtx: Number(e.target.value) })}
+            >
+              {[8192, 16384, 32768, 65536].map((n) => (
+                <option key={n} value={n}>{n.toLocaleString()} 토큰</option>
+              ))}
+            </select>
+          </div>
+          <p className="desc">16GB RAM PC에서는 16,384 토큰을 권장합니다. 더 큰 값은 긴 첨부·다중 공문 분석에 유리하지만 메모리와 대기시간이 늘어납니다.</p>
         </div>
       </section>
 

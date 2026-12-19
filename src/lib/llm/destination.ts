@@ -39,12 +39,22 @@ export function mayContainSensitiveContent(body: unknown): boolean {
   return /\b\d{6}[- ]?[1-8]\d{6}\b|\b01[016789][- ]?\d{3,4}[- ]?\d{4}\b|[\w.+-]+@[\w.-]+\.[a-z]{2,}|"images"\s*:/i.test(body);
 }
 
-export async function assertAiDestination(endpoint: string, signal?: AbortSignal, containsSensitiveContent = false): Promise<string> {
+export interface DestinationOptions {
+  /** Ollama 기관 정책 고정 주소 검사 여부. 별도 심층분석(Magnitude) 경로는 false로 호출한다. */
+  enforceOllamaPolicy?: boolean;
+}
+
+export async function assertAiDestination(
+  endpoint: string,
+  signal?: AbortSignal,
+  containsSensitiveContent = false,
+  options?: DestinationOptions,
+): Promise<string> {
   signal?.throwIfAborted();
   const normalized = normalizeAiEndpoint(endpoint);
   const policy = await loadInstitutionAiPolicy(true);
   signal?.throwIfAborted();
-  const required = policy.providers?.ollama?.endpoint;
+  const required = options?.enforceOllamaPolicy === false ? undefined : policy.providers?.ollama?.endpoint;
   if (required && normalizeAiEndpoint(required) !== normalized) {
     throw new AiDestinationError('기관 정책이 지정한 AI 서버 주소와 다릅니다. 설정 화면을 다시 열어 주세요.');
   }

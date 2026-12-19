@@ -54,6 +54,7 @@ import { ConversationMenu } from './components/ConversationMenu';
 import { PageContextChip } from './components/PageContextChip';
 import { PageActions } from './components/PageActions';
 import { findDocumentCommand, type DocumentCommandId } from '@/lib/onnara/commands';
+import { parseDeepArgs } from '@/lib/deep/deep-analysis';
 import { ScreenshotChip } from './components/ScreenshotChip';
 import { AutomationPanel } from './components/AutomationPanel';
 import { SchedulePanel } from './components/SchedulePanel';
@@ -456,13 +457,15 @@ export default function App() {
     const meta = findDocumentCommand(command);
     const slash = meta?.slash ?? '';
     const typed = args.trim() ? `${slash} ${args.trim()}` : slash;
-    // 문서 분석·읽기 명령(/요약, /업무계획, /비교, /읽기)은 '첨부문서분석포함' 옵션과 함께 사용자 확인을 받은 뒤 진행한다.
+    // 문서 분석·읽기 명령(/요약, /업무계획, /비교, /심층분석, /읽기)은 '첨부문서분석포함' 옵션과 함께 사용자 확인을 받은 뒤 진행한다.
     if (meta?.usesModel || command === 'read') {
+      const isDeep = command === 'deep';
       setPendingAnalysis({
         typed,
         command,
         args,
-        includeAttachments,
+        includeAttachments: isDeep ? true : includeAttachments,
+        ...(isDeep ? { deepMode: parseDeepArgs(args).mode } : {}),
       });
       return;
     }
@@ -475,9 +478,10 @@ export default function App() {
     if (!pendingAnalysis || chat.streaming) return;
     const current = pendingAnalysis;
     setPendingAnalysis(null);
-    setIncludeAttachments(current.includeAttachments);
+    if (current.command !== 'deep') setIncludeAttachments(current.includeAttachments);
     await chat.runCommand(current.typed, current.command, current.args, settings, {
       includeAttachments: current.includeAttachments,
+      ...(current.deepMode ? { deepMode: current.deepMode } : {}),
     });
   };
 
@@ -854,6 +858,7 @@ export default function App() {
             tab={tab}
             extracting={chat.extracting}
             blocked={blocked}
+            deepEnabled={settings.deepEnabled}
             includeAttachments={includeAttachments}
             onToggleIncludeAttachments={(checked) => {
               setIncludeAttachments(checked);
@@ -1000,8 +1005,11 @@ export default function App() {
           <AnalysisConfirmCard
             pending={pendingAnalysis}
             onToggleIncludeAttachments={(checked) => {
-              setIncludeAttachments(checked);
+              if (pendingAnalysis.command !== 'deep') setIncludeAttachments(checked);
               setPendingAnalysis(prev => prev ? { ...prev, includeAttachments: checked } : null);
+            }}
+            onChangeDeepMode={(mode) => {
+              setPendingAnalysis(prev => prev ? { ...prev, deepMode: mode } : null);
             }}
             onConfirm={() => void confirmDocumentAnalysis()}
             onCancel={() => setPendingAnalysis(null)}
@@ -1165,6 +1173,7 @@ function EmptyState({
   tab,
   extracting,
   blocked,
+  deepEnabled,
   includeAttachments,
   onToggleIncludeAttachments,
   onRun,
@@ -1175,6 +1184,7 @@ function EmptyState({
   tab: TabSummary | null;
   extracting: boolean;
   blocked: boolean;
+  deepEnabled: boolean;
   includeAttachments: boolean;
   onToggleIncludeAttachments: (checked: boolean) => void;
   onRun: (command: DocumentCommandId) => void;
@@ -1206,6 +1216,7 @@ function EmptyState({
         <PageActions
           disabled={blocked}
           extracting={extracting}
+          deepEnabled={deepEnabled}
           includeAttachments={includeAttachments}
           onToggleIncludeAttachments={onToggleIncludeAttachments}
           onRun={onRun}

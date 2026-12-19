@@ -79,6 +79,19 @@ import {
   findDocumentCommand,
   type DocumentCommandId,
 } from '@/lib/onnara/commands';
+import {
+  buildDeepMessages,
+  deepInputBudget,
+  findDeepMode,
+  parseDeepArgs,
+  verifyDeepReport,
+  type DeepAnalysisMode,
+} from '@/lib/deep/deep-analysis';
+import {
+  MagnitudeError,
+  streamMagnitudeChat,
+  unloadOllamaModel,
+} from '@/lib/deep/magnitude-client';
 
 /**
  * 일반 대화의 선택 사항.
@@ -194,7 +207,7 @@ export interface ChatState {
    *   체크된 상태를 되살려야 하는데, 그 사이 목록은 이미 달라져 있을 수 있다.
    *   명령 전체를 다시 돌리는 편이 정직하다.
    */
-  lastCommand: { text: string; command: DocumentCommandId; args: string; includeAttachments?: boolean } | null;
+  lastCommand: { text: string; command: DocumentCommandId; args: string; includeAttachments?: boolean; deepMode?: DeepAnalysisMode } | null;
   /** 직전 명령에서 모델을 부르지 않고 재사용한 문서 수. 0이면 안내를 보이지 않는다. */
   cacheReused: number;
 
@@ -210,7 +223,7 @@ export interface ChatState {
   detachScreenshot: () => void;
   send: (text: string, settings: Settings, options?: SendOptions) => Promise<void>;
   /** 문서등록대장 목록 명령 실행. 무엇을 할지는 문장이 아니라 명령 id가 정한다. */
-  runCommand: (text: string, command: DocumentCommandId, args: string, settings: Settings, options?: { bypassCache?: boolean; includeAttachments?: boolean }) => Promise<void>;
+  runCommand: (text: string, command: DocumentCommandId, args: string, settings: Settings, options?: { bypassCache?: boolean; includeAttachments?: boolean; deepMode?: DeepAnalysisMode }) => Promise<void>;
   /** 직전 목록 명령을 캐시 없이 다시 실행한다(B1의 `다시 분석`). */
   rerunLastCommand: (settings: Settings) => Promise<void>;
   /** `@일정` 자연어 명령. 조회는 바로 답하고, 쓰기는 확인 카드를 띄운다. */
@@ -449,13 +462,13 @@ export function createChatSession() {
     },
     async runCommand(text, command, args, settings, options) {
       await settled();
-      await track(runDocumentCommand(set, get, text, command, args, settings, epochs, options?.bypassCache ?? false, options?.includeAttachments ?? false));
+      await track(runDocumentCommand(set, get, text, command, args, settings, epochs, options?.bypassCache ?? false, options?.includeAttachments ?? false, options?.deepMode));
     },
     async rerunLastCommand(settings) {
       const last = get().lastCommand;
       if (!last) return;
       await settled();
-      await track(runDocumentCommand(set, get, last.text, last.command, last.args, settings, epochs, true, last.includeAttachments ?? false));
+      await track(runDocumentCommand(set, get, last.text, last.command, last.args, settings, epochs, true, last.includeAttachments ?? false, last.deepMode));
     },
     async sendAgent(text, settings, tab) {
       await settled();
@@ -687,6 +700,7 @@ async function runDocumentCommand(
   epochs: SessionEpochs,
   bypassCache = false,
   includeAttachments = false,
+  deepModeOverride?: DeepAnalysisMode,
 ) {
   const trimmed = text.trim();
   if (!trimmed || get().streaming || get().loading) return;
@@ -695,7 +709,7 @@ async function runDocumentCommand(
   const ownSet = guardedSet(set, owns);
   // 이번 실행에서 다시 센다. 앞 실행의 "재사용 n건" 안내가 남아 있으면 안 된다.
   ownSet({ streaming: true, startedAt: Date.now(), abort: new AbortController(), error: null,
-    lastCommand: { text: trimmed, command, args, ...(includeAttachments ? { includeAttachments: true } : {}) }, cacheReused: 0 });
+    lastCommand: { text: trimmed, command, args, ...(includeAttachments ? { includeAttachments: true } : {}), ...(deepModeOverride ? { deepMode: deepModeOverride } : {}) }, cacheReused: 0 });
   try {
     const conv = await ensureConversation(ownSet, get, trimmed, owns);
     if (!conv || !owns()) return;
@@ -761,6 +775,46 @@ async function runDocumentCommand(
       if (!owns()) return;
       ownSet({ documentProgress: 'AI가 문서들을 함께 읽고 답하는 중입니다. CPU에서는 수 분 걸릴 수 있습니다.' });
       await runGeneration(ownSet, instructionOnly(get, instruction), { ...settings, thinkMode: 'off' });
+      return;
+    }
+
+    if (command === 'deep') {
+      if (!settings.deepEnabled) {
+        ownSet({
+          error: {
+            code: 'UNKNOWN',
+            message: '심층분석(Magnitude) 기능이 꺼져 있습니다.',
+            hint: '설정 화면의 "심층분석 (Magnitude)" 섹션에서 기능을 켜고 모델을 선택한 뒤 다시 실행하세요.',
+          },
+        });
+        return;
+      }
+      if (!settings.deepModel.trim()) {
+        ownSet({
+          error: {
+            code: 'MODEL_MISSING',
+            message: '심층분석(Magnitude) 모델이 설정되지 않았습니다.',
+            hint: '설정 화면에서 Magnitude 연결 확인 후 사용할 모델을 선택하세요.',
+          },
+        });
+        return;
+      }
+      const parsed = parseDeepArgs(args);
+      const mode = deepModeOverride ?? parsed.mode;
+      const modeMeta = findDeepMode(mode);
+      const budget = deepInputBudget(settings.deepNumCtx, mode);
+      if (list && !await readDocumentsTogether(ownSet, get, titles, settings, epochs, tabId, signal, includeAttachments, budget)) return;
+      if (!owns() || signal.aborted) return;
+      const sourcePage = get().page ?? page;
+      const docTitles = list ? titles : [sourcePage.title];
+      await runDeepAnalysis(ownSet, get, settings, {
+        mode,
+        modeLabel: modeMeta.label,
+        instruction: parsed.instruction,
+        titles: docTitles,
+        sourceText: sourcePage.text,
+        signal,
+      });
       return;
     }
 
@@ -1303,9 +1357,11 @@ async function readDocumentsTogether(
   tabId: number,
   signal: AbortSignal | undefined,
   includeAttachments = false,
+  budgetOverride?: number,
 ): Promise<boolean> {
   const epoch = ++epochs.attachment;
-  const share = Math.max(400, Math.floor(settings.pageTokenBudget / titles.length));
+  const totalBudget = budgetOverride ?? settings.pageTokenBudget;
+  const share = Math.max(400, Math.floor(totalBudget / titles.length));
   const keepWorkTab = titles.length > 1;
   const bodies: string[] = [];
   const failures: string[] = [];
@@ -1335,7 +1391,7 @@ async function readDocumentsTogether(
       return false;
     }
     const combined = bodies.join('\n\n');
-    const fitted = fitToBudget(combined, settings.pageTokenBudget);
+    const fitted = fitToBudget(combined, totalBudget);
     set({
       page: {
         url: get().currentUrl, title: `문서 ${bodies.length}건`, text: fitted.text, charCount: combined.length,
@@ -1672,6 +1728,164 @@ async function runWorkPlan(
     const err = e instanceof OllamaError ? e : null;
     const aborted = err?.code === 'ABORTED' || abort.signal.aborted;
     set(s => ({ messages: s.messages.filter(m => m.id !== placeholder.id), streaming: false, startedAt: null, abort: null, error: aborted ? null : toAppError(err, e) }));
+    return null;
+  }
+}
+
+/**
+ * 심층분석 (`/심층분석`, Magnitude 별도 엔진).
+ *
+ * ★ 기존 Ollama 경로(streamChat)를 건드리지 않고 Magnitude 전용 스트림을 사용한다.
+ * ★ 16GB RAM 메모리 경합을 막기 위해 시작 직전 Ollama 상주 모델을 먼저 내린다.
+ * ★ 응답 완료 후 action-card.ts의 원문 대조·기한 탐지 규칙으로 자동 검증 요약을 덧붙인다.
+ */
+async function runDeepAnalysis(
+  set: Set,
+  get: Get,
+  settings: Settings,
+  params: {
+    mode: DeepAnalysisMode;
+    modeLabel: string;
+    instruction: string;
+    titles: string[];
+    sourceText: string;
+    signal?: AbortSignal;
+  },
+): Promise<DocumentOutcome | null> {
+  const conv = get().conversation;
+  if (!conv) return null;
+  const abort = get().abort ?? new AbortController();
+  const signal = params.signal ?? abort.signal;
+  const modeMeta = findDeepMode(params.mode);
+  const startedAt = nextStamp(get());
+  const built = buildDeepMessages(params.mode, params.sourceText, params.titles, params.instruction, settings.deepNumCtx);
+
+  const placeholder: UiMessage = {
+    id: `streaming-${randomId()}`,
+    conversationId: conv.id,
+    role: 'assistant',
+    content: '',
+    thinking: '',
+    createdAt: startedAt,
+    streaming: true,
+  };
+
+  set(s => ({
+    messages: [...s.messages, placeholder],
+    streaming: true,
+    startedAt,
+    expectedPrefillSec: 0,
+    abort,
+    error: null,
+    documentProgress: `메모리 확보 중 (Ollama 모델 정리) → Magnitude ${params.modeLabel} 준비 중...`,
+  }));
+
+  let content = '';
+  let thinking = '';
+  let pending: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => set(s => ({
+    messages: s.messages.map(m => m.id === placeholder.id ? { ...m, content, thinking } : m),
+  }));
+  const schedule = () => {
+    if (pending) return;
+    pending = setTimeout(() => { pending = undefined; flush(); }, 60);
+  };
+  const cancelScheduled = () => { clearTimeout(pending); pending = undefined; };
+
+  const noticeParts: string[] = [`Magnitude 심층분석 (${params.modeLabel} · ${settings.deepModel})`];
+  if (built.truncated) {
+    noticeParts.push(`문서가 길어 앞부분 ${Math.round(built.keptRatio * 100)}%만 참조했습니다.`);
+  }
+  const notice = noticeParts.join(' · ');
+
+  try {
+    await unloadOllamaModel(settings.endpoint, settings.model, signal);
+    signal.throwIfAborted();
+    set({ documentProgress: `Magnitude(${settings.deepModel})가 ${params.modeLabel}를 생성하는 중입니다. 수 분 걸릴 수 있습니다.` });
+
+    const perf = await abortable(
+      streamMagnitudeChat(
+        settings.deepEndpoint,
+        {
+          model: settings.deepModel,
+          messages: built.messages,
+          temperature: modeMeta.temperature,
+          maxTokens: modeMeta.maxTokens,
+        },
+        {
+          onToken: token => { content += token; schedule(); },
+          onThinking: token => { thinking += token; schedule(); },
+        },
+        signal,
+      ),
+      signal,
+    );
+    signal.throwIfAborted();
+    cancelScheduled();
+
+    const verifiedContent = verifyDeepReport(content, params.sourceText);
+    content = verifiedContent;
+    flush();
+
+    const id = await addMessage({
+      conversationId: conv.id,
+      clientId: String(placeholder.id),
+      role: 'assistant',
+      content: verifiedContent,
+      thinking: thinking || undefined,
+      notice,
+      perf,
+      createdAt: startedAt,
+    });
+    set(s => ({
+      messages: s.messages.map(m => m.id === placeholder.id
+        ? { ...m, id, content: verifiedContent, thinking: thinking || undefined, notice, perf, streaming: false }
+        : m),
+      streaming: false,
+      startedAt: null,
+      abort: null,
+      lastContext: null,
+      documentProgress: null,
+    }));
+    return { content: verifiedContent };
+  } catch (e) {
+    cancelScheduled();
+    const magErr = e instanceof MagnitudeError ? e : null;
+    const aborted = magErr?.code === 'ABORTED' || signal.aborted;
+
+    if (aborted && content) {
+      const id = await addMessage({
+        conversationId: conv.id,
+        clientId: String(placeholder.id),
+        role: 'assistant',
+        content,
+        thinking: thinking || undefined,
+        notice,
+        aborted: true,
+        createdAt: startedAt,
+      });
+      set(s => ({
+        messages: s.messages.map(m => m.id === placeholder.id
+          ? { ...m, id, content, notice, aborted: true, streaming: false }
+          : m),
+        streaming: false,
+        startedAt: null,
+        abort: null,
+        lastContext: null,
+        documentProgress: null,
+      }));
+      return null;
+    }
+
+    set(s => ({
+      messages: s.messages.filter(m => m.id !== placeholder.id),
+      streaming: false,
+      startedAt: null,
+      abort: null,
+      lastContext: null,
+      documentProgress: null,
+      error: aborted ? null : (magErr ? magErr.toAppError() : toAppError(null, e)),
+    }));
     return null;
   }
 }

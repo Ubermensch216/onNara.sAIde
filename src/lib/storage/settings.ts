@@ -154,6 +154,17 @@ export interface Settings {
   briefingFields: Array<'title' | 'sender' | 'department'>;
   /** 브리핑 원장 보관 기간(일). 공문 제목이 남는 자리라 기간을 둔다. */
   briefingRetentionDays: number;
+
+  /* ── 심층분석 (Magnitude 별도 엔진) ───────────────────── */
+
+  /** 심층분석 기능 활성화 여부. **기본 꺼짐** — 기존 Ollama 경로와 완전히 분리된다. */
+  deepEnabled: boolean;
+  /** Magnitude 서버 주소. 기본값은 로컬 127.0.0.1:10100. */
+  deepEndpoint: string;
+  /** Magnitude에서 사용할 모델 ID (예: Qwen3.5-9B-GGUF). 비어 있으면 실행 시 안내한다. */
+  deepModel: string;
+  /** 심층분석 컨텍스트 크기(토큰). 기존 Ollama 4,096 제한과 별개로 크게 잡는다. */
+  deepNumCtx: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -198,6 +209,11 @@ export const DEFAULT_SETTINGS: Settings = {
   briefingExcludeKeywords: [],
   briefingFields: ['title', 'sender', 'department'],
   briefingRetentionDays: 60,
+
+  deepEnabled: false,
+  deepEndpoint: 'http://127.0.0.1:10100',
+  deepModel: '',
+  deepNumCtx: 16384,
 };
 
 /**
@@ -241,12 +257,19 @@ export function normalizeSettings(input: unknown): Settings {
     const value = raw[key as keyof Settings];
     if (values.includes(String(value))) Object.assign(next, { [key]: value });
   }
-  for (const key of ['agentEnabled', 'memoryEnabled', 'warmupOnOpen', 'taskAlerts', 'jobAlerts', 'attachmentFolder', 'briefingEnabled', 'briefingSkipWeekend'] as const) if (typeof raw[key] === 'boolean') next[key] = raw[key];
+  for (const key of ['agentEnabled', 'memoryEnabled', 'warmupOnOpen', 'taskAlerts', 'jobAlerts', 'attachmentFolder', 'briefingEnabled', 'briefingSkipWeekend', 'deepEnabled'] as const) if (typeof raw[key] === 'boolean') next[key] = raw[key];
   for (const key of ['model', 'embedModel'] as const) if (typeof raw[key] === 'string' && /^[\w.:/-]{1,200}$/.test(raw[key])) next[key] = raw[key];
+  if (typeof raw.deepModel === 'string' && /^[\w.:/@ -]{0,200}$/.test(raw.deepModel.trim())) next.deepModel = raw.deepModel.trim();
   if (typeof raw.endpoint === 'string') {
     try {
       const url = new URL(raw.endpoint);
       if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash) next.endpoint = url.href.replace(/\/+$/, '');
+    } catch { /* damaged settings use a safe default */ }
+  }
+  if (typeof raw.deepEndpoint === 'string') {
+    try {
+      const url = new URL(raw.deepEndpoint);
+      if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash) next.deepEndpoint = url.href.replace(/\/+$/, '');
     } catch { /* damaged settings use a safe default */ }
   }
   // 이전 버전의 agentIdleTimeoutMs 저장값은 읽지 않는다. LLM 응답은 무기한 대기한다.
@@ -254,6 +277,7 @@ export function normalizeSettings(input: unknown): Settings {
     temperature: [0, 1.5], numCtx: [2048, 32768], pageTokenBudget: [500, 8000], agentMaxTurns: [2, 12],
     memoryRetentionDays: [0, 3650], taskAlertHour: [0, 23],
     briefingHour: [0, 23], briefingEndHour: [0, 23], briefingOpenLimit: [1, 20], briefingRetentionDays: [7, 365],
+    deepNumCtx: [4096, 65536],
   };
   for (const [key, [min, max]] of Object.entries(ranges)) {
     const value = raw[key as keyof Settings];
@@ -315,6 +339,11 @@ export async function saveSettings(patch: Partial<Settings>): Promise<Settings> 
       let valid = false;
       try { const url = new URL(patch.endpoint); valid = ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash; } catch { /* invalid */ }
       if (!valid) throw new Error('올바른 HTTP/HTTPS Ollama 주소를 입력하세요.');
+    }
+    if (patch.deepEndpoint !== undefined) {
+      let valid = false;
+      try { const url = new URL(patch.deepEndpoint); valid = ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash; } catch { /* invalid */ }
+      if (!valid) throw new Error('올바른 HTTP/HTTPS Magnitude 주소를 입력하세요.');
     }
     return persist(next, patch.memoryEnabled !== undefined || patch.memoryExcludedDomains !== undefined);
   });

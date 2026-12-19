@@ -146,6 +146,8 @@ export default defineConfig({
       '<all_urls>',
       'http://localhost:11434/*',
       'http://127.0.0.1:11434/*',
+      'http://localhost:10100/*',
+      'http://127.0.0.1:10100/*',
       'http://*/*',
       'https://*/*',
     ],

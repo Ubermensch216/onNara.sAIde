@@ -26,7 +26,7 @@ export type CommandPrefix = '/' | '@';
 /** `@` 명령의 주화면. AI 창은 여기 없다 — 그것이 `/`와 `@`를 가르는 기준이다. */
 export type PanelTab = 'schedule' | 'automation' | 'inbox';
 
-export type DocumentCommandId = 'summary' | 'workplan' | 'compare' | 'read' | 'attachments' | 'refresh';
+export type DocumentCommandId = 'summary' | 'workplan' | 'compare' | 'deep' | 'read' | 'attachments' | 'refresh';
 
 export interface DocumentCommand {
   id: DocumentCommandId;
@@ -74,6 +74,16 @@ export const DOCUMENT_COMMANDS: DocumentCommand[] = [
     aliases: ['/compare', '/c'],
     label: '여러 문서 비교',
     hint: '체크한 문서를 함께 읽고 한 번에 비교·분석합니다',
+    usesModel: true,
+    takesArg: true,
+  },
+  {
+    id: 'deep',
+    prefix: '/',
+    slash: '/심층분석',
+    aliases: ['/deep', '/d'],
+    label: '심층분석',
+    hint: 'Magnitude 엔진으로 정밀 보고서·기안 초안 재작성·공문 흐름 분석을 수행합니다',
     usesModel: true,
     takesArg: true,
   },
@@ -129,6 +139,8 @@ export function defaultInstruction(id: DocumentCommandId): string {
       return '이 문서의 내용을 요약해줘.';
     case 'compare':
       return '이 문서들을 견주어 공통점과 차이점을 정리해줘.';
+    case 'deep':
+      return '';
     default:
       return '';
   }
